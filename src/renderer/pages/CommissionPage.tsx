@@ -61,8 +61,8 @@ const CommissionPage: React.FC = () => {
   const monthlyStats = useMemo(() => {
     return data.channels.map(channel => {
       const count = countMonthlyContracts(data.contracts, channel.id, currentMonth);
-      const rate = calculateCommissionRate(channel, count);
-      return { channel, count, rate };
+      const { rate, matchedTier } = calculateCommissionRate(channel, count);
+      return { channel, count, rate, matchedTier };
     });
   }, [data.channels, data.contracts, currentMonth]);
 

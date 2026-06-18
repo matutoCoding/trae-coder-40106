@@ -45,6 +45,33 @@ export interface Contract {
   createdAt: string;
 }
 
+export interface BillBreakdown {
+  dailyCalculated: number;
+  monthlyCalculated: number;
+  basePriceProtection: number;
+  capPriceIntercept: number;
+  finalBaseRent: number;
+  isShortTermByContract: boolean;
+  isInRentalPeriod: boolean;
+  tierMatched: string;
+  contractTotalDays: number;
+  periodDays: number;
+  effectiveDaysInPeriod: number;
+  prorateFactor: number;
+  waterStartReading: number;
+  waterEndReading: number;
+  waterUsage: number;
+  waterFee: number;
+  electricStartReading: number;
+  electricEndReading: number;
+  electricUsage: number;
+  electricFee: number;
+  totalBeforeCommission: number;
+  commissionRate: number;
+  commissionAmount: number;
+  finalNetIncome: number;
+}
+
 export interface Bill {
   id: string;
   contractId: string;
@@ -64,11 +91,36 @@ export interface Bill {
   electricEnd: number;
   daysInPeriod: number;
   isShortTerm: boolean;
-  status: 'pending' | 'paid' | 'overdue';
+  status: 'pending' | 'paid' | 'overdue' | 'voided';
   dueDate: string;
   paidDate?: string;
   createdAt: string;
   remark?: string;
+  breakdown: BillBreakdown;
+  voidedAt?: string;
+  voidedReason?: string;
+  replacedByBillId?: string;
+  replacesBillId?: string;
+  isRegenerated?: boolean;
+}
+
+export interface ReconciliationVariance {
+  billsTotalRent: number;
+  billsTotalCommission: number;
+  billsTotalNet: number;
+  billsBillCount: number;
+  rentVariance: number;
+  commissionVariance: number;
+  netVariance: number;
+  hasVariance: boolean;
+  detail: Array<{
+    billId: string;
+    roomNumber: string;
+    tenantName: string;
+    billCommission: number;
+    billNet: number;
+    status: string;
+  }>;
 }
 
 export interface Reconciliation {
@@ -86,6 +138,7 @@ export interface Reconciliation {
   createdAt: string;
   confirmedAt?: string;
   settledAt?: string;
+  variance?: ReconciliationVariance;
 }
 
 export interface AppData {

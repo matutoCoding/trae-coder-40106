@@ -180,7 +180,7 @@ const BillingRulesPage: React.FC = () => {
           }>
             <div style={{ fontSize: 13, color: '#666', lineHeight: 1.8 }}>
               <div>• <strong>短租（≤ 短租界定天数）</strong>：按日租金 × 天数计算，<strong style={{ color: '#fa8c16' }}>不低于起步价</strong></div>
-              <div>• <strong>长租（> 短租界定天数）</strong>：按月租金 × 月数计算，<strong style={{ color: '#52c41a' }}>不超过封顶价</strong></div>
+              <div>• <strong>长租（{'<'} 短租界定天数 不成立）</strong>：按月租金 × 月数计算，<strong style={{ color: '#52c41a' }}>不超过封顶价</strong></div>
             </div>
           </Card>
         </Col>
