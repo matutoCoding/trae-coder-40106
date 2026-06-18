@@ -53,10 +53,11 @@ import {
   FileTextOutlined,
   DownloadOutlined,
   PaperClipOutlined,
-  FilePdfOutlined
+  FilePdfOutlined,
+  ImportOutlined
 } from '@ant-design/icons';
 import { useAppStore } from '../store/useAppStore';
-import { Reconciliation, Bill, ReconciliationVariance, VarianceDetailType, BillMatchStatus, Settlement } from '@/shared/types';
+import { Reconciliation, Bill, ReconciliationVariance, VarianceDetailType, BillMatchStatus, Settlement, StatementDetailRow } from '@/shared/types';
 import {
   generateReconciliation,
   countMonthlyContracts,
@@ -98,6 +99,8 @@ const ReconciliationPage: React.FC = () => {
   const [detailTab, setDetailTab] = useState<string>('overview');
   const [itemizedFilter, setItemizedFilter] = useState<string>('all');
   const [viewingSettlement, setViewingSettlement] = useState<Settlement | null>(null);
+  const [statementModalTab, setStatementModalTab] = useState<string>('summary');
+  const [statementDetailRows, setStatementDetailRows] = useState<StatementDetailRow[]>([]);
 
   useEffect(() => {
     if (loaded && data.reconciliations.length > 0) {
@@ -205,6 +208,12 @@ const ReconciliationPage: React.FC = () => {
       attachmentNo: rec.statementAttachment?.attachmentNo || '',
       sourceFileName: rec.statementAttachment?.sourceFileName || ''
     });
+    if (rec.statementDetailRows && rec.statementDetailRows.length > 0) {
+      setStatementDetailRows([...rec.statementDetailRows]);
+    } else {
+      setStatementDetailRows([]);
+    }
+    setStatementModalTab('summary');
     setStatementModalOpen(true);
   };
 
@@ -219,12 +228,16 @@ const ReconciliationPage: React.FC = () => {
             uploadedAt: viewingRec.statementAttachment?.uploadedAt || new Date().toISOString()
           }
         : undefined;
+      const validDetailRows = statementDetailRows.filter(
+        r => r.statementRent > 0 || r.statementCommission > 0 || r.statementNet > 0
+      );
       enterReconciliationStatement(viewingRec.id, {
         statementRent: values.statementRent,
         statementCommission: values.statementCommission,
         statementNet: values.statementNet,
         statementRemark: values.statementRemark,
-        statementAttachment: attachment
+        statementAttachment: attachment,
+        statementDetailRows: validDetailRows.length > 0 ? validDetailRows : undefined
       });
       setTimeout(() => {
         const updated = data.reconciliations.find(r => r.id === viewingRec.id);
@@ -308,15 +321,13 @@ const ReconciliationPage: React.FC = () => {
       if (existing) {
         setViewingSettlement(existing);
         setSettlementModalOpen(true);
+        setDetailTab('settlement');
         return;
       }
     }
-    const settlementId = addSettlement(rec.id);
-    if (settlementId) {
-      const settlement = data.settlements.find(s => s.id === settlementId);
-      if (settlement) {
-        setViewingSettlement(settlement);
-      }
+    const settlement = addSettlement(rec.id);
+    if (settlement) {
+      setViewingSettlement(settlement);
       setTimeout(() => {
         const updated = data.reconciliations.find(r => r.id === rec.id);
         if (updated) {
@@ -324,6 +335,7 @@ const ReconciliationPage: React.FC = () => {
         }
       }, 50);
       message.success('结算单已生成');
+      setDetailTab('settlement');
       setSettlementModalOpen(true);
     }
   };
@@ -346,10 +358,18 @@ const ReconciliationPage: React.FC = () => {
   const handleMarkSettleDone = () => {
     if (!viewingSettlement) return;
     markSettlementDone(viewingSettlement.id);
-    const updated = data.settlements.find(s => s.id === viewingSettlement.id);
-    if (updated) {
-      setViewingSettlement(updated);
-    }
+    setTimeout(() => {
+      const updated = data.settlements.find(s => s.id === viewingSettlement.id);
+      if (updated) {
+        setViewingSettlement(updated);
+      }
+      if (viewingRec) {
+        const updatedRec = data.reconciliations.find(r => r.id === viewingRec.id);
+        if (updatedRec) {
+          setViewingRec(updatedRec);
+        }
+      }
+    }, 50);
     message.success('已完成结算');
   };
 
@@ -435,6 +455,78 @@ const ReconciliationPage: React.FC = () => {
         return <Tag>未知</Tag>;
     }
   };
+
+  const addStatementDetailRow = () => {
+    const newRow: StatementDetailRow = {
+      key: Date.now().toString(),
+      roomNumber: '',
+      tenantName: '',
+      statementRent: 0,
+      statementCommission: 0,
+      statementNet: 0,
+      remark: ''
+    };
+    setStatementDetailRows([...statementDetailRows, newRow]);
+  };
+
+  const updateStatementDetailRow = (key: string, field: keyof StatementDetailRow, value: any) => {
+    setStatementDetailRows(prev =>
+      prev.map(r => r.key === key ? { ...r, [field]: value } : r)
+    );
+  };
+
+  const removeStatementDetailRow = (key: string) => {
+    setStatementDetailRows(prev => prev.filter(r => r.key !== key));
+  };
+
+  const importBillsToStatement = () => {
+    if (!viewingRec) return;
+    const relatedBills = data.bills.filter(
+      b => viewingRec.bills.includes(b.id) && b.status !== 'voided'
+    );
+    const newRows = relatedBills.map(bill => ({
+      key: bill.id,
+      roomNumber: bill.roomNumber,
+      tenantName: bill.tenantName,
+      statementRent: bill.totalAmount,
+      statementCommission: bill.commissionAmount,
+      statementNet: bill.netIncome,
+      remark: ''
+    }));
+    setStatementDetailRows(newRows);
+    const rentTotal = Math.round(newRows.reduce((s, r) => s + r.statementRent, 0) * 100) / 100;
+    const commTotal = Math.round(newRows.reduce((s, r) => s + r.statementCommission, 0) * 100) / 100;
+    const netTotal = Math.round(newRows.reduce((s, r) => s + r.statementNet, 0) * 100) / 100;
+    statementForm.setFieldsValue({
+      statementRent: rentTotal,
+      statementCommission: commTotal,
+      statementNet: netTotal
+    });
+    message.success(`已导入 ${newRows.length} 条账单信息`);
+  };
+
+  const statementDetailSummary = useMemo(() => {
+    const rent = statementDetailRows.reduce((s, r) => s + r.statementRent, 0);
+    const comm = statementDetailRows.reduce((s, r) => s + r.statementCommission, 0);
+    const net = statementDetailRows.reduce((s, r) => s + r.statementNet, 0);
+    return {
+      rent: Math.round(rent * 100) / 100,
+      comm: Math.round(comm * 100) / 100,
+      net: Math.round(net * 100) / 100
+    };
+  }, [statementDetailRows]);
+
+  const statementSummaryMatch = useMemo(() => {
+    const summaryRent = statementForm.getFieldValue('statementRent');
+    const summaryComm = statementForm.getFieldValue('statementCommission');
+    const summaryNet = statementForm.getFieldValue('statementNet');
+    if (statementDetailRows.length === 0) return true;
+    return (
+      Math.abs(statementDetailSummary.rent - summaryRent) < 0.01 &&
+      Math.abs(statementDetailSummary.comm - summaryComm) < 0.01 &&
+      Math.abs(statementDetailSummary.net - summaryNet) < 0.01
+    );
+  }, [statementDetailRows, statementDetailSummary, statementForm]);
 
   const renderMatchStatusTag = (status: BillMatchStatus) => {
     switch (status) {
@@ -1635,7 +1727,7 @@ const ReconciliationPage: React.FC = () => {
         open={statementModalOpen}
         onCancel={() => setStatementModalOpen(false)}
         onOk={handleSaveStatement}
-        width={560}
+        width={880}
         okText="保存并核对差异"
       >
         {viewingRec && (
@@ -1644,89 +1736,323 @@ const ReconciliationPage: React.FC = () => {
               type="info"
               showIcon
               message={`渠道：${viewingRec.channelName} · 账期：${viewingRec.period}`}
-              description="录入渠道提供的对账单金额，系统将自动与账单汇总进行差异核对"
+              description="录入渠道提供的对账单金额，支持汇总录入或逐笔明细录入，系统将自动与账单汇总进行差异核对"
               style={{ marginBottom: 16 }}
             />
-            <Form form={statementForm} layout="vertical">
-              <Row gutter={16}>
-                <Col span={8}>
-                  <Form.Item
-                    label="对账单租金"
-                    name="statementRent"
-                    rules={[{ required: true, message: '请输入租金' }]}
-                  >
-                    <InputNumber
-                      style={{ width: '100%' }}
-                      min={0}
-                      step={10}
-                      precision={2}
-                      prefix="¥"
+            <Tabs activeKey={statementModalTab} onChange={setStatementModalTab}>
+              <Tabs.TabPane tab="金额汇总" key="summary">
+                <Form form={statementForm} layout="vertical">
+                  <Row gutter={16}>
+                    <Col span={8}>
+                      <Form.Item
+                        label="对账单租金"
+                        name="statementRent"
+                        rules={[{ required: true, message: '请输入租金' }]}
+                      >
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          min={0}
+                          step={10}
+                          precision={2}
+                          prefix="¥"
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        label="对账单抽成"
+                        name="statementCommission"
+                        rules={[{ required: true, message: '请输入抽成' }]}
+                      >
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          min={0}
+                          step={10}
+                          precision={2}
+                          prefix="¥"
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col span={8}>
+                      <Form.Item
+                        label="对账单净额"
+                        name="statementNet"
+                        rules={[{ required: true, message: '请输入净额' }]}
+                      >
+                        <InputNumber
+                          style={{ width: '100%' }}
+                          min={0}
+                          step={10}
+                          precision={2}
+                          prefix="¥"
+                        />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                  {statementDetailRows.length > 0 && !statementSummaryMatch && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      icon={<WarningOutlined />}
+                      message="逐笔明细汇总与金额汇总不一致"
+                      description={
+                        <div>
+                          <div>逐笔汇总：租金 ¥{statementDetailSummary.rent.toFixed(2)} / 抽成 ¥{statementDetailSummary.comm.toFixed(2)} / 净额 ¥{statementDetailSummary.net.toFixed(2)}</div>
+                          <div>金额汇总：租金 ¥{statementForm.getFieldValue('statementRent')?.toFixed(2) || '0.00'} / 抽成 ¥{statementForm.getFieldValue('statementCommission')?.toFixed(2) || '0.00'} / 净额 ¥{statementForm.getFieldValue('statementNet')?.toFixed(2) || '0.00'}</div>
+                        </div>
+                      }
+                      style={{ marginBottom: 12 }}
                     />
-                  </Form.Item>
-                </Col>
-                <Col span={8}>
-                  <Form.Item
-                    label="对账单抽成"
-                    name="statementCommission"
-                    rules={[{ required: true, message: '请输入抽成' }]}
-                  >
-                    <InputNumber
-                      style={{ width: '100%' }}
-                      min={0}
-                      step={10}
-                      precision={2}
-                      prefix="¥"
+                  )}
+                  {statementDetailRows.length > 0 && statementSummaryMatch && (
+                    <Alert
+                      type="success"
+                      showIcon
+                      icon={<CheckCircleTwoTone twoToneColor="#52c41a" />}
+                      message={`逐笔明细 ${statementDetailRows.length} 条，汇总与金额汇总完全一致`}
+                      style={{ marginBottom: 12 }}
                     />
+                  )}
+                  <Divider style={{ margin: '8px 0 12px' }}>
+                    <span style={{ fontSize: 12, color: '#999' }}>附件说明</span>
+                  </Divider>
+                  <Row gutter={16}>
+                    <Col span={12}>
+                      <Form.Item label="附件编号" name="attachmentNo">
+                        <Input placeholder="如 FD-2025-06-001" prefix={<PaperClipOutlined />} />
+                      </Form.Item>
+                    </Col>
+                    <Col span={12}>
+                      <Form.Item label="来源文件名" name="sourceFileName">
+                        <Input placeholder="如 某渠道6月对账明细.xlsx" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                  <Form.Item label="备注说明" name="statementRemark">
+                    <TextArea rows={2} placeholder="差异原因说明、对账联系人等" />
                   </Form.Item>
-                </Col>
-                <Col span={8}>
-                  <Form.Item
-                    label="对账单净额"
-                    name="statementNet"
-                    rules={[{ required: true, message: '请输入净额' }]}
-                  >
-                    <InputNumber
-                      style={{ width: '100%' }}
-                      min={0}
-                      step={10}
-                      precision={2}
-                      prefix="¥"
+                  <div style={{
+                    padding: '10px 12px',
+                    background: '#f5f5f5',
+                    borderRadius: 6,
+                    fontSize: 12
+                  }}>
+                    <Text type="secondary">
+                      💡 系统账单汇总参考：
+                      租金 ¥{viewingRec.totalRent.toFixed(2)} /
+                      抽成 ¥{viewingRec.commissionAmount.toFixed(2)} /
+                      净额 ¥{viewingRec.netIncome.toFixed(2)}
+                    </Text>
+                  </div>
+                </Form>
+              </Tabs.TabPane>
+
+              <Tabs.TabPane tab={`逐笔明细${statementDetailRows.length > 0 ? ` (${statementDetailRows.length})` : ''}`} key="detail">
+                <div style={{ marginBottom: 12 }}>
+                  <Space wrap>
+                    <Button
+                      type="primary"
+                      size="small"
+                      icon={<PlusOutlined />}
+                      onClick={addStatementDetailRow}
+                    >
+                      添加一行
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<ImportOutlined />}
+                      onClick={importBillsToStatement}
+                    >
+                      从系统账单导入
+                    </Button>
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      按房间号或租户姓名自动匹配系统账单
+                    </Text>
+                  </Space>
+                </div>
+
+                {statementDetailRows.length > 0 && (
+                  <>
+                    <div style={{ marginBottom: 8 }}>
+                      <Card size="small" style={{ background: '#f0f5ff', borderColor: '#91caff' }}>
+                        <Row gutter={16}>
+                          <Col span={8}>
+                            <Statistic
+                              title="逐笔租金汇总"
+                              value={statementDetailSummary.rent}
+                              precision={2}
+                              prefix="¥"
+                            />
+                          </Col>
+                          <Col span={8}>
+                            <Statistic
+                              title="逐笔抽成汇总"
+                              value={statementDetailSummary.comm}
+                              precision={2}
+                              prefix="¥"
+                              valueStyle={{ color: '#fa8c16' }}
+                            />
+                          </Col>
+                          <Col span={8}>
+                            <Statistic
+                              title="逐笔净额汇总"
+                              value={statementDetailSummary.net}
+                              precision={2}
+                              prefix="¥"
+                              valueStyle={{ color: '#52c41a' }}
+                            />
+                          </Col>
+                        </Row>
+                      </Card>
+                    </div>
+                    {!statementSummaryMatch && (
+                      <Alert
+                        type="warning"
+                        showIcon
+                        icon={<WarningOutlined />}
+                        message="与金额汇总 Tab 的数据不一致，保存时以逐笔明细为准"
+                        style={{ marginBottom: 8 }}
+                      />
+                    )}
+                  </>
+                )}
+
+                <div style={{ maxHeight: 420, overflow: 'auto' }}>
+                  {statementDetailRows.length === 0 ? (
+                    <Empty
+                      description={
+                        <span>
+                          暂无明细，点击「添加一行」手动录入，或「从系统账单导入」批量生成
+                        </span>
+                      }
+                      style={{ padding: '40px 0' }}
                     />
-                  </Form.Item>
-                </Col>
-              </Row>
-              <Divider style={{ margin: '8px 0 12px' }}>
-                <span style={{ fontSize: 12, color: '#999' }}>附件说明</span>
-              </Divider>
-              <Row gutter={16}>
-                <Col span={12}>
-                  <Form.Item label="附件编号" name="attachmentNo">
-                    <Input placeholder="如 FD-2025-06-001" prefix={<PaperClipOutlined />} />
-                  </Form.Item>
-                </Col>
-                <Col span={12}>
-                  <Form.Item label="来源文件名" name="sourceFileName">
-                    <Input placeholder="如 某渠道6月对账明细.xlsx" />
-                  </Form.Item>
-                </Col>
-              </Row>
-              <Form.Item label="备注说明" name="statementRemark">
-                <TextArea rows={2} placeholder="差异原因说明、对账联系人等" />
-              </Form.Item>
-              <div style={{
-                padding: '10px 12px',
-                background: '#f5f5f5',
-                borderRadius: 6,
-                fontSize: 12
-              }}>
-                <Text type="secondary">
-                  💡 系统账单汇总参考：
-                  租金 ¥{viewingRec.totalRent.toFixed(2)} /
-                  抽成 ¥{viewingRec.commissionAmount.toFixed(2)} /
-                  净额 ¥{viewingRec.netIncome.toFixed(2)}
-                </Text>
-              </div>
-            </Form>
+                  ) : (
+                    <Table
+                      size="small"
+                      dataSource={statementDetailRows}
+                      rowKey="key"
+                      pagination={false}
+                      columns={[
+                        {
+                          title: '房间号',
+                          dataIndex: 'roomNumber',
+                          width: 100,
+                          render: (v: string, rec: any) => (
+                            <Input
+                              size="small"
+                              value={v}
+                              placeholder="如 A-101"
+                              onChange={(e) => updateStatementDetailRow(rec.key, 'roomNumber', e.target.value)}
+                            />
+                          )
+                        },
+                        {
+                          title: '租户',
+                          dataIndex: 'tenantName',
+                          width: 100,
+                          render: (v: string, rec: any) => (
+                            <Input
+                              size="small"
+                              value={v}
+                              placeholder="如 张三"
+                              onChange={(e) => updateStatementDetailRow(rec.key, 'tenantName', e.target.value)}
+                            />
+                          )
+                        },
+                        {
+                          title: '对账单租金',
+                          dataIndex: 'statementRent',
+                          width: 130,
+                          render: (v: number, rec: any) => (
+                            <InputNumber
+                              size="small"
+                              style={{ width: '100%' }}
+                              min={0}
+                              precision={2}
+                              prefix="¥"
+                              value={v}
+                              onChange={(val) => updateStatementDetailRow(rec.key, 'statementRent', Number(val) || 0)}
+                            />
+                          )
+                        },
+                        {
+                          title: '对账单抽成',
+                          dataIndex: 'statementCommission',
+                          width: 130,
+                          render: (v: number, rec: any) => (
+                            <InputNumber
+                              size="small"
+                              style={{ width: '100%' }}
+                              min={0}
+                              precision={2}
+                              prefix="¥"
+                              value={v}
+                              onChange={(val) => updateStatementDetailRow(rec.key, 'statementCommission', Number(val) || 0)}
+                            />
+                          )
+                        },
+                        {
+                          title: '对账单净额',
+                          dataIndex: 'statementNet',
+                          width: 130,
+                          render: (v: number, rec: any) => (
+                            <InputNumber
+                              size="small"
+                              style={{ width: '100%' }}
+                              min={0}
+                              precision={2}
+                              prefix="¥"
+                              value={v}
+                              onChange={(val) => updateStatementDetailRow(rec.key, 'statementNet', Number(val) || 0)}
+                            />
+                          )
+                        },
+                        {
+                          title: '备注',
+                          dataIndex: 'remark',
+                          width: 150,
+                          render: (v: string, rec: any) => (
+                            <Input
+                              size="small"
+                              value={v}
+                              placeholder="差异说明"
+                              onChange={(e) => updateStatementDetailRow(rec.key, 'remark', e.target.value)}
+                            />
+                          )
+                        },
+                        {
+                          title: '操作',
+                          key: 'action',
+                          width: 60,
+                          fixed: 'right' as const,
+                          render: (_: any, rec: any) => (
+                            <Button
+                              type="text"
+                              size="small"
+                              danger
+                              icon={<DeleteOutlined />}
+                              onClick={() => removeStatementDetailRow(rec.key)}
+                            />
+                          )
+                        }
+                      ]}
+                    />
+                  )}
+                </div>
+
+                {statementDetailRows.length > 0 && (
+                  <div style={{ marginTop: 12, padding: '10px 12px', background: '#f5f5f5', borderRadius: 6, fontSize: 12 }}>
+                    <Text type="secondary">
+                      💡 系统账单汇总参考：
+                      租金 ¥{viewingRec.totalRent.toFixed(2)} /
+                      抽成 ¥{viewingRec.commissionAmount.toFixed(2)} /
+                      净额 ¥{viewingRec.netIncome.toFixed(2)}
+                    </Text>
+                  </div>
+                )}
+              </Tabs.TabPane>
+            </Tabs>
           </div>
         )}
       </Modal>

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { AppData, BillingRule, Channel, Contract, Bill, Reconciliation, ReconciliationAdjustment, Settlement, StatementAttachment } from '@/shared/types';
+import { AppData, BillingRule, Channel, Contract, Bill, Reconciliation, ReconciliationAdjustment, Settlement, StatementAttachment, StatementDetailRow } from '@/shared/types';
 import { generateId, calculateReconciliationVariance, generateSettlement, calculateItemizedVariance } from '@/shared/billingService';
 
 interface AppState {
@@ -35,10 +35,11 @@ interface AppState {
     statementNet: number;
     statementRemark?: string;
     statementAttachment?: StatementAttachment;
+    statementDetailRows?: StatementDetailRow[];
   }) => void;
   addReconciliationAdjustment: (id: string, adjustment: Omit<ReconciliationAdjustment, 'id' | 'createdAt'>) => void;
   includeBillInReconciliation: (reconciliationId: string, billId: string) => void;
-  addSettlement: (reconciliationId: string) => string | null;
+  addSettlement: (reconciliationId: string) => Settlement | null;
   updateSettlement: (id: string, updates: Partial<Settlement>) => void;
   markSettlementDone: (id: string) => void;
   getSettlementByReconciliation: (reconciliationId: string) => Settlement | undefined;
@@ -449,7 +450,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       statementRemark: statement.statementRemark,
       statementEnteredAt: new Date().toISOString(),
       isStatementEntered: true,
-      statementAttachment: statement.statementAttachment
+      statementAttachment: statement.statementAttachment,
+      statementDetailRows: statement.statementDetailRows
     };
     const variance = calculateReconciliationVariance(updated, state.data.bills);
     const itemized = calculateItemizedVariance(updated, state.data.bills);
@@ -482,7 +484,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }));
     get().saveData();
-    return settlement.id;
+    return settlement;
   },
 
   updateSettlement: (id, updates) => {

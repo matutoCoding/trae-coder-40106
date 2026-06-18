@@ -472,15 +472,27 @@ export function calculateItemizedVariance(
   const validBills = relatedBills.filter(b => b.status !== 'voided');
   const voidedBills = relatedBills.filter(b => b.status === 'voided');
 
-  const statementRentTotal = reconciliation.isStatementEntered && reconciliation.statementRent !== undefined
-    ? reconciliation.statementRent
-    : reconciliation.totalRent;
-  const statementCommissionTotal = reconciliation.isStatementEntered && reconciliation.statementCommission !== undefined
-    ? reconciliation.statementCommission
-    : reconciliation.commissionAmount;
-  const statementNetTotal = reconciliation.isStatementEntered && reconciliation.statementNet !== undefined
-    ? reconciliation.statementNet
-    : reconciliation.netIncome;
+  const effectiveStmtRows = reconciliation.statementDetailRows && reconciliation.statementDetailRows.length > 0
+    ? reconciliation.statementDetailRows
+    : statementRows;
+
+  const hasDetailRows = reconciliation.isStatementEntered && effectiveStmtRows && effectiveStmtRows.length > 0;
+
+  const statementRentTotal = hasDetailRows
+    ? Math.round(effectiveStmtRows!.reduce((s, r) => s + r.statementRent, 0) * 100) / 100
+    : (reconciliation.isStatementEntered && reconciliation.statementRent !== undefined
+      ? reconciliation.statementRent
+      : reconciliation.totalRent);
+  const statementCommissionTotal = hasDetailRows
+    ? Math.round(effectiveStmtRows!.reduce((s, r) => s + r.statementCommission, 0) * 100) / 100
+    : (reconciliation.isStatementEntered && reconciliation.statementCommission !== undefined
+      ? reconciliation.statementCommission
+      : reconciliation.commissionAmount);
+  const statementNetTotal = hasDetailRows
+    ? Math.round(effectiveStmtRows!.reduce((s, r) => s + r.statementNet, 0) * 100) / 100
+    : (reconciliation.isStatementEntered && reconciliation.statementNet !== undefined
+      ? reconciliation.statementNet
+      : reconciliation.netIncome);
 
   let matchedCount = 0;
   let amountMismatchCount = 0;
@@ -491,8 +503,8 @@ export function calculateItemizedVariance(
     let diffCommission = 0;
     let diffNet = 0;
 
-    if (reconciliation.isStatementEntered && statementRows && statementRows.length > 0) {
-      const stmtRow = statementRows.find(
+    if (hasDetailRows) {
+      const stmtRow = effectiveStmtRows!.find(
         s => (s.roomNumber && bill.roomNumber === s.roomNumber) || (s.tenantName && bill.tenantName === s.tenantName)
       );
       if (stmtRow) {
@@ -563,8 +575,8 @@ export function calculateItemizedVariance(
     }
   });
 
-  if (reconciliation.isStatementEntered && statementRows && statementRows.length > 0) {
-    statementRows.forEach((stmt, idx) => {
+  if (hasDetailRows) {
+    effectiveStmtRows!.forEach((stmt, idx) => {
       const matched = validBills.find(
         b => (stmt.roomNumber && b.roomNumber === stmt.roomNumber) || (stmt.tenantName && b.tenantName === stmt.tenantName)
       );
@@ -613,15 +625,21 @@ export function calculateItemizedVariance(
   const billCommissionTotal = Math.round(validBills.reduce((s, b) => s + b.commissionAmount, 0) * 100) / 100;
   const billNetTotal = Math.round(validBills.reduce((s, b) => s + b.netIncome, 0) * 100) / 100;
 
-  const stmtRentRowsTotal = statementRows && statementRows.length > 0
-    ? Math.round(statementRows.reduce((s, r) => s + r.statementRent, 0) * 100) / 100
-    : statementRentTotal;
-  const stmtCommissionRowsTotal = statementRows && statementRows.length > 0
-    ? Math.round(statementRows.reduce((s, r) => s + r.statementCommission, 0) * 100) / 100
-    : statementCommissionTotal;
-  const stmtNetRowsTotal = statementRows && statementRows.length > 0
-    ? Math.round(statementRows.reduce((s, r) => s + r.statementNet, 0) * 100) / 100
-    : statementNetTotal;
+  const stmtRentRowsTotal = hasDetailRows
+    ? statementRentTotal
+    : (statementRows && statementRows.length > 0
+      ? Math.round(statementRows.reduce((s, r) => s + r.statementRent, 0) * 100) / 100
+      : statementRentTotal);
+  const stmtCommissionRowsTotal = hasDetailRows
+    ? statementCommissionTotal
+    : (statementRows && statementRows.length > 0
+      ? Math.round(statementRows.reduce((s, r) => s + r.statementCommission, 0) * 100) / 100
+      : statementCommissionTotal);
+  const stmtNetRowsTotal = hasDetailRows
+    ? statementNetTotal
+    : (statementRows && statementRows.length > 0
+      ? Math.round(statementRows.reduce((s, r) => s + r.statementNet, 0) * 100) / 100
+      : statementNetTotal);
 
   return {
     rows,

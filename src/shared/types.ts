@@ -188,6 +188,16 @@ export interface StatementAttachment {
   uploadedBy?: string;
 }
 
+export interface StatementDetailRow {
+  key: string;
+  roomNumber?: string;
+  tenantName?: string;
+  statementRent: number;
+  statementCommission: number;
+  statementNet: number;
+  remark?: string;
+}
+
 export interface ReconciliationAdjustment {
   id: string;
   type: 'add_bill' | 'remove_bill' | 'statement_correction';
@@ -225,6 +235,7 @@ export interface Reconciliation {
   isStatementEntered?: boolean;
   statementAttachment?: StatementAttachment;
   settlementId?: string;
+  statementDetailRows?: StatementDetailRow[];
 }
 
 export interface Settlement {
