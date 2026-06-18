@@ -388,48 +388,147 @@ const BillsPage: React.FC = () => {
           <CalculatorOutlined style={{ color: '#1677ff' }} /> 租金计算分解
         </span>
       } style={{ marginBottom: 12 }}>
-        <Descriptions column={1} size="small" bordered>
-          {bd.isShortTermByContract ? (
-            <>
-              <Descriptions.Item label="日租单价 × 有效天数">
-                ¥{bd.dailyCalculated.toFixed(2)}
-              </Descriptions.Item>
-              <Descriptions.Item label="起步价 × 按比例">
-                ¥{(bd.finalBaseRent + bd.basePriceProtection - bd.dailyCalculated + bd.dailyCalculated - bd.basePriceProtection * (bd.prorateFactor > 0 ? 1 : 0)).toFixed(2)}
-              </Descriptions.Item>
-              {bd.basePriceProtection > 0 ? (
-                <Descriptions.Item label={<span style={{ color: '#fa8c16' }}><ArrowUpOutlined /> 起步价保护增加</span>}>
-                  <span style={{ color: '#fa8c16', fontWeight: 600 }}>+ ¥{bd.basePriceProtection.toFixed(2)}</span>
-                </Descriptions.Item>
-              ) : (
-                <Descriptions.Item label="起步价保护">
-                  <Tag color="default">未触发</Tag>
-                </Descriptions.Item>
-              )}
-            </>
-          ) : (
-            <>
-              <Descriptions.Item label="月租单价 × 按比例">
-                ¥{bd.monthlyCalculated.toFixed(2)}
-              </Descriptions.Item>
-              <Descriptions.Item label="封顶价 × 按比例">
-                ¥{(bd.finalBaseRent + bd.capPriceIntercept).toFixed(2)}
-              </Descriptions.Item>
-              {bd.capPriceIntercept > 0 ? (
-                <Descriptions.Item label={<span style={{ color: '#52c41a' }}><ArrowDownOutlined /> 封顶价拦截减少</span>}>
-                  <span style={{ color: '#52c41a', fontWeight: 600 }}>- ¥{bd.capPriceIntercept.toFixed(2)}</span>
-                </Descriptions.Item>
-              ) : (
-                <Descriptions.Item label="封顶价拦截">
-                  <Tag color="default">未触发</Tag>
-                </Descriptions.Item>
-              )}
-            </>
-          )}
-          <Descriptions.Item label={<strong>最终基础租金</strong>}>
-            <span style={{ color: '#1677ff', fontSize: 16, fontWeight: 600 }}>¥{bd.finalBaseRent.toFixed(2)}</span>
-          </Descriptions.Item>
-        </Descriptions>
+        {bd.isShortTermByContract ? (
+          <div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ color: '#666', fontSize: 12 }}>① 日租原始金额（日租单价 × 有效天数）</span>
+                <span style={{ fontWeight: 600 }}>¥{bd.dailyCalculated.toFixed(2)}</span>
+              </div>
+              <Progress
+                percent={100}
+                showInfo={false}
+                strokeColor="#d9d9d9"
+                size="small"
+              />
+            </div>
+
+            <div style={{ position: 'relative', marginBottom: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ color: '#fa8c16', fontSize: 12, fontWeight: 600 }}>
+                  📏 起步价保护线（起步价 × 按比例）
+                </span>
+                <span style={{ color: '#fa8c16', fontWeight: 600 }}>¥{bd.basePriceBaseline.toFixed(2)}</span>
+              </div>
+              <Progress
+                percent={bd.dailyCalculated > 0
+                  ? Math.min(100, Math.round(bd.basePriceBaseline / bd.dailyCalculated * 100))
+                  : 100}
+                showInfo={false}
+                strokeColor="#faad14"
+                size="small"
+              />
+              <div style={{ position: 'absolute', top: -22, fontSize: 10, color: '#fa8c16' }}>
+                保护线
+              </div>
+            </div>
+
+            {bd.basePriceProtection > 0 ? (
+              <div style={{
+                padding: '10px 12px',
+                background: 'linear-gradient(90deg, #fff7e6 0%, #fffbe6 100%)',
+                borderRadius: 6,
+                border: '1px solid #ffd591',
+                marginBottom: 12
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ color: '#ad6800' }}>
+                    <ArrowUpOutlined /> 起步价保护触发：日租低于保护线，按保护线计
+                  </span>
+                  <strong style={{ color: '#fa8c16' }}>+ ¥{bd.basePriceProtection.toFixed(2)}</strong>
+                </div>
+              </div>
+            ) : (
+              <div style={{
+                padding: '8px 12px',
+                background: '#f6ffed',
+                borderRadius: 6,
+                border: '1px solid #b7eb8f',
+                marginBottom: 12
+              }}>
+                <span style={{ color: '#389e0d' }}>
+                  <CheckCircleOutlined /> 日租金额高于起步价保护线，按实际日租计
+                </span>
+              </div>
+            )}
+
+            <Divider style={{ margin: '8px 0' }} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 14 }}>最终基础租金</strong>
+              <span style={{ color: '#1677ff', fontSize: 20, fontWeight: 700 }}>¥{bd.finalBaseRent.toFixed(2)}</span>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ color: '#666', fontSize: 12 }}>① 月租原始金额（月租单价 × 按比例）</span>
+                <span style={{ fontWeight: 600 }}>¥{bd.monthlyCalculated.toFixed(2)}</span>
+              </div>
+              <Progress
+                percent={100}
+                showInfo={false}
+                strokeColor="#d9d9d9"
+                size="small"
+              />
+            </div>
+
+            <div style={{ position: 'relative', marginBottom: 12 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
+                <span style={{ color: '#52c41a', fontSize: 12, fontWeight: 600 }}>
+                  🛡️ 封顶价保护线（封顶价 × 按比例）
+                </span>
+                <span style={{ color: '#52c41a', fontWeight: 600 }}>¥{bd.capPriceBaseline.toFixed(2)}</span>
+              </div>
+              <Progress
+                percent={bd.monthlyCalculated > 0
+                  ? Math.min(100, Math.round(bd.capPriceBaseline / bd.monthlyCalculated * 100))
+                  : 100}
+                showInfo={false}
+                strokeColor="#52c41a"
+                size="small"
+              />
+              <div style={{ position: 'absolute', top: -22, fontSize: 10, color: '#52c41a' }}>
+                封顶线
+              </div>
+            </div>
+
+            {bd.capPriceIntercept > 0 ? (
+              <div style={{
+                padding: '10px 12px',
+                background: 'linear-gradient(90deg, #f6ffed 0%, #f0f5ff 100%)',
+                borderRadius: 6,
+                border: '1px solid #b7eb8f',
+                marginBottom: 12
+              }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ color: '#389e0d' }}>
+                    <ArrowDownOutlined /> 封顶价拦截触发：月租超封顶线，按封顶线计
+                  </span>
+                  <strong style={{ color: '#52c41a' }}>- ¥{bd.capPriceIntercept.toFixed(2)}</strong>
+                </div>
+              </div>
+            ) : (
+              <div style={{
+                padding: '8px 12px',
+                background: '#fff7e6',
+                borderRadius: 6,
+                border: '1px solid #ffd591',
+                marginBottom: 12
+              }}>
+                <span style={{ color: '#ad6800' }}>
+                  <CheckCircleOutlined /> 月租金额低于封顶价保护线，按实际月租计
+                </span>
+              </div>
+            )}
+
+            <Divider style={{ margin: '8px 0' }} />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 14 }}>最终基础租金</strong>
+              <span style={{ color: '#1677ff', fontSize: 20, fontWeight: 700 }}>¥{bd.finalBaseRent.toFixed(2)}</span>
+            </div>
+          </div>
+        )}
       </Card>
 
       <Card size="small" type="inner" title="水电分摊计算" style={{ marginBottom: 12 }}>

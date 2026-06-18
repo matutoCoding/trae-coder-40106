@@ -59,6 +59,8 @@ export function calculateBaseRentWithBreakdown(
     contractTotalDays: number;
     periodDays: number;
     isShortTermByContract: boolean;
+    basePriceBaseline: number;
+    capPriceBaseline: number;
   } {
   const periodDays = calculateDaysInPeriod(contract, billingMonth);
   const contractTotalDays = contract.rentalDays;
@@ -68,6 +70,8 @@ export function calculateBaseRentWithBreakdown(
   const daysInMonth = monthStart.daysInMonth();
 
   const prorateFactor = daysInMonth > 0 ? periodDays / daysInMonth : 0;
+  const basePriceBaseline = Math.round(rule.basePrice * prorateFactor * 100) / 100;
+  const capPriceBaseline = Math.round(rule.capPrice * prorateFactor * 100) / 100;
 
   if (periodDays <= 0) {
     return {
@@ -81,7 +85,9 @@ export function calculateBaseRentWithBreakdown(
       prorateFactor: 0,
       contractTotalDays,
       periodDays: 0,
-      isShortTermByContract
+      isShortTermByContract,
+      basePriceBaseline: 0,
+      capPriceBaseline: 0
     };
   }
 
@@ -93,11 +99,11 @@ export function calculateBaseRentWithBreakdown(
 
   if (isShortTermByContract) {
     dailyCalculated = periodDays * rule.dailyRate;
-    finalRent = Math.max(dailyCalculated, rule.basePrice * prorateFactor);
+    finalRent = Math.max(dailyCalculated, basePriceBaseline);
     basePriceProtection = Math.max(0, finalRent - dailyCalculated);
   } else {
     monthlyCalculated = rule.basePrice * prorateFactor;
-    finalRent = Math.min(monthlyCalculated, rule.capPrice * prorateFactor);
+    finalRent = Math.min(monthlyCalculated, capPriceBaseline);
     capPriceIntercept = Math.max(0, monthlyCalculated - finalRent);
   }
 
@@ -112,7 +118,9 @@ export function calculateBaseRentWithBreakdown(
     prorateFactor: Math.round(prorateFactor * 10000) / 10000,
     contractTotalDays,
     periodDays,
-    isShortTermByContract
+    isShortTermByContract,
+    basePriceBaseline,
+    capPriceBaseline
   };
 }
 
@@ -208,6 +216,8 @@ export function trialCalculate(params: {
     basePriceProtection: rentCalc.basePriceProtection,
     capPriceIntercept: rentCalc.capPriceIntercept,
     finalBaseRent: rentCalc.rent,
+    basePriceBaseline: rentCalc.basePriceBaseline,
+    capPriceBaseline: rentCalc.capPriceBaseline,
     isShortTermByContract: rentCalc.isShortTermByContract,
     isInRentalPeriod: true,
     tierMatched: matchedTier,
@@ -311,26 +321,77 @@ export function calculateReconciliationVariance(
   reconciliation: Reconciliation,
   allBills: Bill[]
 ): ReconciliationVariance {
-  const validBills = allBills.filter(
-    b => reconciliation.bills.includes(b.id) && b.status !== 'voided'
-  );
+  const allRelatedBills = allBills.filter(b => reconciliation.bills.includes(b.id));
+  const validBills = allRelatedBills.filter(b => b.status !== 'voided');
+  const voidedBills = allRelatedBills.filter(b => b.status === 'voided');
 
   const billsTotalRent = validBills.reduce((s, b) => s + b.totalAmount, 0);
   const billsTotalCommission = validBills.reduce((s, b) => s + b.commissionAmount, 0);
   const billsTotalNet = validBills.reduce((s, b) => s + b.netIncome, 0);
 
-  const detail = validBills.map(b => ({
-    billId: b.id,
-    roomNumber: b.roomNumber,
-    tenantName: b.tenantName,
-    billCommission: b.commissionAmount,
-    billNet: b.netIncome,
-    status: b.status
-  }));
+  const regenNotIncludedBills: Array<{
+    billId: string;
+    roomNumber: string;
+    tenantName: string;
+    totalAmount: number;
+    commissionAmount: number;
+    replacesBillId?: string;
+  }> = [];
 
-  const rentVariance = Math.round((reconciliation.totalRent - billsTotalRent) * 100) / 100;
-  const commissionVariance = Math.round((reconciliation.commissionAmount - billsTotalCommission) * 100) / 100;
-  const netVariance = Math.round((reconciliation.netIncome - billsTotalNet) * 100) / 100;
+  for (const voided of voidedBills) {
+    if (voided.replacedByBillId) {
+      const replacement = allBills.find(b => b.id === voided.replacedByBillId);
+      if (replacement && replacement.status !== 'voided' && !reconciliation.bills.includes(replacement.id)) {
+        regenNotIncludedBills.push({
+          billId: replacement.id,
+          roomNumber: replacement.roomNumber,
+          tenantName: replacement.tenantName,
+          totalAmount: replacement.totalAmount,
+          commissionAmount: replacement.commissionAmount,
+          replacesBillId: replacement.replacesBillId
+        });
+      }
+    }
+  }
+
+  const statementRent = reconciliation.isStatementEntered && reconciliation.statementRent !== undefined
+    ? reconciliation.statementRent
+    : reconciliation.totalRent;
+  const statementCommission = reconciliation.isStatementEntered && reconciliation.statementCommission !== undefined
+    ? reconciliation.statementCommission
+    : reconciliation.commissionAmount;
+  const statementNet = reconciliation.isStatementEntered && reconciliation.statementNet !== undefined
+    ? reconciliation.statementNet
+    : reconciliation.netIncome;
+
+  const detail: ReconciliationVariance['detail'] = [
+    ...validBills.map(b => ({
+      billId: b.id,
+      roomNumber: b.roomNumber,
+      tenantName: b.tenantName,
+      billRent: b.totalAmount,
+      billCommission: b.commissionAmount,
+      billNet: b.netIncome,
+      status: b.status,
+      type: 'normal' as const,
+      note: b.isRegenerated ? '重算账单' : undefined
+    })),
+    ...voidedBills.map(b => ({
+      billId: b.id,
+      roomNumber: b.roomNumber,
+      tenantName: b.tenantName,
+      billRent: b.totalAmount,
+      billCommission: b.commissionAmount,
+      billNet: b.netIncome,
+      status: b.status,
+      type: 'voided' as const,
+      note: b.voidedReason || '已作废'
+    }))
+  ];
+
+  const rentVariance = Math.round((statementRent - billsTotalRent) * 100) / 100;
+  const commissionVariance = Math.round((statementCommission - billsTotalCommission) * 100) / 100;
+  const netVariance = Math.round((statementNet - billsTotalNet) * 100) / 100;
 
   return {
     billsTotalRent: Math.round(billsTotalRent * 100) / 100,
@@ -340,8 +401,11 @@ export function calculateReconciliationVariance(
     rentVariance,
     commissionVariance,
     netVariance,
-    hasVariance: Math.abs(rentVariance) > 0.01 || Math.abs(commissionVariance) > 0.01 || Math.abs(netVariance) > 0.01,
-    detail
+    hasVariance: Math.abs(rentVariance) > 0.01 || Math.abs(commissionVariance) > 0.01 || Math.abs(netVariance) > 0.01 || voidedBills.length > 0 || regenNotIncludedBills.length > 0,
+    detail,
+    voidedCount: voidedBills.length,
+    regenNotIncludedCount: regenNotIncludedBills.length,
+    regenNotIncludedBills
   };
 }
 

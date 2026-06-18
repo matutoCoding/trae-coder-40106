@@ -51,6 +51,8 @@ export interface BillBreakdown {
   basePriceProtection: number;
   capPriceIntercept: number;
   finalBaseRent: number;
+  basePriceBaseline: number;
+  capPriceBaseline: number;
   isShortTermByContract: boolean;
   isInRentalPeriod: boolean;
   tierMatched: string;
@@ -104,6 +106,8 @@ export interface Bill {
   isRegenerated?: boolean;
 }
 
+export type VarianceDetailType = 'normal' | 'voided' | 'regen_not_included' | 'amount_mismatch' | 'not_in_statement';
+
 export interface ReconciliationVariance {
   billsTotalRent: number;
   billsTotalCommission: number;
@@ -117,10 +121,35 @@ export interface ReconciliationVariance {
     billId: string;
     roomNumber: string;
     tenantName: string;
+    billRent: number;
     billCommission: number;
     billNet: number;
     status: string;
+    type: VarianceDetailType;
+    note?: string;
   }>;
+  voidedCount: number;
+  regenNotIncludedCount: number;
+  regenNotIncludedBills: Array<{
+    billId: string;
+    roomNumber: string;
+    tenantName: string;
+    totalAmount: number;
+    commissionAmount: number;
+    replacesBillId?: string;
+  }>;
+}
+
+export interface ReconciliationAdjustment {
+  id: string;
+  type: 'add_bill' | 'remove_bill' | 'statement_correction';
+  description: string;
+  rentChange: number;
+  commissionChange: number;
+  netChange: number;
+  billId?: string;
+  createdAt: string;
+  operator?: string;
 }
 
 export interface Reconciliation {
@@ -139,6 +168,13 @@ export interface Reconciliation {
   confirmedAt?: string;
   settledAt?: string;
   variance?: ReconciliationVariance;
+  statementRent?: number;
+  statementCommission?: number;
+  statementNet?: number;
+  statementRemark?: string;
+  statementEnteredAt?: string;
+  adjustments?: ReconciliationAdjustment[];
+  isStatementEntered?: boolean;
 }
 
 export interface AppData {

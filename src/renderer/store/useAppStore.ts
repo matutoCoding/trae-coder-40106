@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { AppData, BillingRule, Channel, Contract, Bill, Reconciliation } from '@/shared/types';
-import { generateId } from '@/shared/billingService';
+import { AppData, BillingRule, Channel, Contract, Bill, Reconciliation, ReconciliationAdjustment } from '@/shared/types';
+import { generateId, calculateReconciliationVariance } from '@/shared/billingService';
 
 interface AppState {
   data: AppData;
@@ -28,6 +28,14 @@ interface AppState {
   voidBill: (id: string, reason: string, newBillId?: string) => void;
   voidAndRegenerateBill: (oldBillId: string, reason: string, newBill: Omit<Bill, 'id' | 'createdAt'>) => string;
   refreshReconciliationVariance: (id: string) => void;
+  enterReconciliationStatement: (id: string, statement: {
+    statementRent: number;
+    statementCommission: number;
+    statementNet: number;
+    statementRemark?: string;
+  }) => void;
+  addReconciliationAdjustment: (id: string, adjustment: Omit<ReconciliationAdjustment, 'id' | 'createdAt'>) => void;
+  includeBillInReconciliation: (reconciliationId: string, billId: string) => void;
 }
 
 const initialData: AppData = {
@@ -334,41 +342,96 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get();
     const rec = state.data.reconciliations.find(r => r.id === id);
     if (!rec) return;
-    const relatedBills = state.data.bills.filter(b => rec.bills.includes(b.id));
-    const billsTotalRent = relatedBills.filter(b => b.status !== 'voided').reduce((s, b) => s + b.totalAmount, 0);
-    const billsTotalCommission = relatedBills.filter(b => b.status !== 'voided').reduce((s, b) => s + b.commissionAmount, 0);
-    const billsTotalNet = relatedBills.filter(b => b.status !== 'voided').reduce((s, b) => s + b.netIncome, 0);
-    const validCount = relatedBills.filter(b => b.status !== 'voided').length;
-    const rentVariance = Math.round((rec.totalRent - billsTotalRent) * 100) / 100;
-    const commissionVariance = Math.round((rec.commissionAmount - billsTotalCommission) * 100) / 100;
-    const netVariance = Math.round((rec.netIncome - billsTotalNet) * 100) / 100;
+    const variance = calculateReconciliationVariance(rec, state.data.bills);
     set((s) => ({
       data: {
         ...s.data,
         reconciliations: s.data.reconciliations.map(r =>
-          r.id === id
-            ? {
-                ...r,
-                variance: {
-                  billsTotalRent: Math.round(billsTotalRent * 100) / 100,
-                  billsTotalCommission: Math.round(billsTotalCommission * 100) / 100,
-                  billsTotalNet: Math.round(billsTotalNet * 100) / 100,
-                  billsBillCount: validCount,
-                  rentVariance,
-                  commissionVariance,
-                  netVariance,
-                  hasVariance: Math.abs(rentVariance) > 0.01 || Math.abs(commissionVariance) > 0.01 || Math.abs(netVariance) > 0.01,
-                  detail: relatedBills.filter(b => b.status !== 'voided').map(b => ({
-                    billId: b.id,
-                    roomNumber: b.roomNumber,
-                    tenantName: b.tenantName,
-                    billCommission: b.commissionAmount,
-                    billNet: b.netIncome,
-                    status: b.status
-                  }))
-                }
-              }
-            : r
+          r.id === id ? { ...r, variance } : r
+        )
+      }
+    }));
+    get().saveData();
+  },
+
+  enterReconciliationStatement: (id, statement) => {
+    const state = get();
+    const rec = state.data.reconciliations.find(r => r.id === id);
+    if (!rec) return;
+    const updated = {
+      ...rec,
+      statementRent: statement.statementRent,
+      statementCommission: statement.statementCommission,
+      statementNet: statement.statementNet,
+      statementRemark: statement.statementRemark,
+      statementEnteredAt: new Date().toISOString(),
+      isStatementEntered: true
+    };
+    const variance = calculateReconciliationVariance(updated, state.data.bills);
+    set((s) => ({
+      data: {
+        ...s.data,
+        reconciliations: s.data.reconciliations.map(r =>
+          r.id === id ? { ...updated, variance } : r
+        )
+      }
+    }));
+    get().saveData();
+  },
+
+  addReconciliationAdjustment: (id, adjustment) => {
+    const state = get();
+    const rec = state.data.reconciliations.find(r => r.id === id);
+    if (!rec) return;
+    const newAdjustment: ReconciliationAdjustment = {
+      ...adjustment,
+      id: generateId('adj'),
+      createdAt: new Date().toISOString()
+    };
+    const currentAdjustments = rec.adjustments || [];
+    set((s) => ({
+      data: {
+        ...s.data,
+        reconciliations: s.data.reconciliations.map(r =>
+          r.id === id ? { ...r, adjustments: [...currentAdjustments, newAdjustment] } : r
+        )
+      }
+    }));
+    get().saveData();
+  },
+
+  includeBillInReconciliation: (reconciliationId, billId) => {
+    const state = get();
+    const rec = state.data.reconciliations.find(r => r.id === reconciliationId);
+    const bill = state.data.bills.find(b => b.id === billId);
+    if (!rec || !bill) return;
+    if (rec.bills.includes(billId)) return;
+    const newBills = [...rec.bills, billId];
+    const newTotalRent = newBills
+      .map(bid => state.data.bills.find(b => b.id === bid))
+      .filter(b => b && b.status !== 'voided')
+      .reduce((s, b) => s + b!.totalAmount, 0);
+    const newCommission = newBills
+      .map(bid => state.data.bills.find(b => b.id === bid))
+      .filter(b => b && b.status !== 'voided')
+      .reduce((s, b) => s + b!.commissionAmount, 0);
+    const newNet = newBills
+      .map(bid => state.data.bills.find(b => b.id === bid))
+      .filter(b => b && b.status !== 'voided')
+      .reduce((s, b) => s + b!.netIncome, 0);
+    const updated = {
+      ...rec,
+      bills: newBills,
+      totalRent: Math.round(newTotalRent * 100) / 100,
+      commissionAmount: Math.round(newCommission * 100) / 100,
+      netIncome: Math.round(newNet * 100) / 100
+    };
+    const variance = calculateReconciliationVariance(updated, state.data.bills);
+    set((s) => ({
+      data: {
+        ...s.data,
+        reconciliations: s.data.reconciliations.map(r =>
+          r.id === reconciliationId ? { ...updated, variance } : r
         )
       }
     }));
