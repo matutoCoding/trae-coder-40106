@@ -1,6 +1,6 @@
 import { create } from 'zustand';
-import { AppData, BillingRule, Channel, Contract, Bill, Reconciliation, ReconciliationAdjustment } from '@/shared/types';
-import { generateId, calculateReconciliationVariance } from '@/shared/billingService';
+import { AppData, BillingRule, Channel, Contract, Bill, Reconciliation, ReconciliationAdjustment, Settlement, StatementAttachment } from '@/shared/types';
+import { generateId, calculateReconciliationVariance, generateSettlement, calculateItemizedVariance } from '@/shared/billingService';
 
 interface AppState {
   data: AppData;
@@ -28,14 +28,20 @@ interface AppState {
   voidBill: (id: string, reason: string, newBillId?: string) => void;
   voidAndRegenerateBill: (oldBillId: string, reason: string, newBill: Omit<Bill, 'id' | 'createdAt'>) => string;
   refreshReconciliationVariance: (id: string) => void;
+  refreshAllReconciliationsVariances: () => void;
   enterReconciliationStatement: (id: string, statement: {
     statementRent: number;
     statementCommission: number;
     statementNet: number;
     statementRemark?: string;
+    statementAttachment?: StatementAttachment;
   }) => void;
   addReconciliationAdjustment: (id: string, adjustment: Omit<ReconciliationAdjustment, 'id' | 'createdAt'>) => void;
   includeBillInReconciliation: (reconciliationId: string, billId: string) => void;
+  addSettlement: (reconciliationId: string) => string | null;
+  updateSettlement: (id: string, updates: Partial<Settlement>) => void;
+  markSettlementDone: (id: string) => void;
+  getSettlementByReconciliation: (reconciliationId: string) => Settlement | undefined;
 }
 
 const initialData: AppData = {
@@ -43,7 +49,8 @@ const initialData: AppData = {
   channels: [],
   contracts: [],
   bills: [],
-  reconciliations: []
+  reconciliations: [],
+  settlements: []
 };
 
 export const useAppStore = create<AppState>((set, get) => ({
@@ -53,7 +60,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadData: async () => {
     if (window.rentalAPI && window.rentalAPI.readData) {
       const data = await window.rentalAPI.readData();
-      set({ data, loaded: true });
+      const normalized: AppData = {
+        ...data,
+        settlements: data.settlements || []
+      };
+      set({ data: normalized, loaded: true });
     } else {
       set({ loaded: true });
     }
@@ -354,31 +365,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().saveData();
   },
 
-  enterReconciliationStatement: (id, statement) => {
-    const state = get();
-    const rec = state.data.reconciliations.find(r => r.id === id);
-    if (!rec) return;
-    const updated = {
-      ...rec,
-      statementRent: statement.statementRent,
-      statementCommission: statement.statementCommission,
-      statementNet: statement.statementNet,
-      statementRemark: statement.statementRemark,
-      statementEnteredAt: new Date().toISOString(),
-      isStatementEntered: true
-    };
-    const variance = calculateReconciliationVariance(updated, state.data.bills);
-    set((s) => ({
-      data: {
-        ...s.data,
-        reconciliations: s.data.reconciliations.map(r =>
-          r.id === id ? { ...updated, variance } : r
-        )
-      }
-    }));
-    get().saveData();
-  },
-
   addReconciliationAdjustment: (id, adjustment) => {
     const state = get();
     const rec = state.data.reconciliations.find(r => r.id === id);
@@ -436,5 +422,96 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }));
     get().saveData();
+  },
+
+  refreshAllReconciliationsVariances: () => {
+    const state = get();
+    const updatedRecs = state.data.reconciliations.map(rec => {
+      const variance = calculateReconciliationVariance(rec, state.data.bills);
+      const itemized = calculateItemizedVariance(rec, state.data.bills);
+      return { ...rec, variance: { ...variance, itemized } };
+    });
+    set((s) => ({
+      data: { ...s.data, reconciliations: updatedRecs }
+    }));
+    get().saveData();
+  },
+
+  enterReconciliationStatement: (id, statement) => {
+    const state = get();
+    const rec = state.data.reconciliations.find(r => r.id === id);
+    if (!rec) return;
+    const updated = {
+      ...rec,
+      statementRent: statement.statementRent,
+      statementCommission: statement.statementCommission,
+      statementNet: statement.statementNet,
+      statementRemark: statement.statementRemark,
+      statementEnteredAt: new Date().toISOString(),
+      isStatementEntered: true,
+      statementAttachment: statement.statementAttachment
+    };
+    const variance = calculateReconciliationVariance(updated, state.data.bills);
+    const itemized = calculateItemizedVariance(updated, state.data.bills);
+    set((s) => ({
+      data: {
+        ...s.data,
+        reconciliations: s.data.reconciliations.map(r =>
+          r.id === id ? { ...updated, variance: { ...variance, itemized } } : r
+        )
+      }
+    }));
+    get().saveData();
+  },
+
+  addSettlement: (reconciliationId) => {
+    const state = get();
+    const rec = state.data.reconciliations.find(r => r.id === reconciliationId);
+    if (!rec) return null;
+    if (rec.status === 'draft') return null;
+    const settlement = generateSettlement(rec, state.data.bills);
+    set((s) => ({
+      data: {
+        ...s.data,
+        settlements: [...s.data.settlements, settlement],
+        reconciliations: s.data.reconciliations.map(r =>
+          r.id === reconciliationId
+            ? { ...r, status: 'settled' as const, settlementId: settlement.id, settledAt: new Date().toISOString() }
+            : r
+        )
+      }
+    }));
+    get().saveData();
+    return settlement.id;
+  },
+
+  updateSettlement: (id, updates) => {
+    set((s) => ({
+      data: {
+        ...s.data,
+        settlements: s.data.settlements.map(settlement =>
+          settlement.id === id ? { ...settlement, ...updates } : settlement
+        )
+      }
+    }));
+    get().saveData();
+  },
+
+  markSettlementDone: (id) => {
+    set((s) => ({
+      data: {
+        ...s.data,
+        settlements: s.data.settlements.map(settlement =>
+          settlement.id === id
+            ? { ...settlement, status: 'settled' as const, settledAt: new Date().toISOString() }
+            : settlement
+        )
+      }
+    }));
+    get().saveData();
+  },
+
+  getSettlementByReconciliation: (reconciliationId) => {
+    return get().data.settlements.find(s => s.reconciliationId === reconciliationId);
   }
 }));

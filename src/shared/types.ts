@@ -138,6 +138,54 @@ export interface ReconciliationVariance {
     commissionAmount: number;
     replacesBillId?: string;
   }>;
+  itemized?: ItemizedVarianceResult;
+}
+
+export type BillMatchStatus = 'matched' | 'only_in_bills' | 'only_in_statement' | 'amount_mismatch' | 'voided_excluded';
+
+export interface BillMatchRow {
+  key: string;
+  roomNumber?: string;
+  tenantName?: string;
+  billId?: string;
+  billRent: number;
+  billCommission: number;
+  billNet: number;
+  statementRent?: number;
+  statementCommission?: number;
+  statementNet?: number;
+  rentDiff: number;
+  commissionDiff: number;
+  netDiff: number;
+  status: BillMatchStatus;
+  remark?: string;
+}
+
+export interface ItemizedVarianceResult {
+  rows: BillMatchRow[];
+  matchedCount: number;
+  onlyInBillsCount: number;
+  onlyInStatementCount: number;
+  amountMismatchCount: number;
+  voidedExcludedCount: number;
+  summary: {
+    billRentTotal: number;
+    billCommissionTotal: number;
+    billNetTotal: number;
+    statementRentTotal: number;
+    statementCommissionTotal: number;
+    statementNetTotal: number;
+    rentDiffTotal: number;
+    commissionDiffTotal: number;
+    netDiffTotal: number;
+  };
+}
+
+export interface StatementAttachment {
+  attachmentNo: string;
+  sourceFileName: string;
+  uploadedAt: string;
+  uploadedBy?: string;
 }
 
 export interface ReconciliationAdjustment {
@@ -175,6 +223,37 @@ export interface Reconciliation {
   statementEnteredAt?: string;
   adjustments?: ReconciliationAdjustment[];
   isStatementEntered?: boolean;
+  statementAttachment?: StatementAttachment;
+  settlementId?: string;
+}
+
+export interface Settlement {
+  id: string;
+  reconciliationId: string;
+  period: string;
+  channelId: string;
+  channelName: string;
+  statementRent: number;
+  statementCommission: number;
+  statementNet: number;
+  billsRent: number;
+  billsCommission: number;
+  billsNet: number;
+  adjustmentsRent: number;
+  adjustmentsCommission: number;
+  adjustmentsNet: number;
+  finalRent: number;
+  finalCommission: number;
+  finalNet: number;
+  finalSettleAmount: number;
+  billCount: number;
+  validBillCount: number;
+  adjustmentCount: number;
+  status: 'generated' | 'settled';
+  createdAt: string;
+  settledAt?: string;
+  remark?: string;
+  statementAttachment?: StatementAttachment;
 }
 
 export interface AppData {
@@ -183,6 +262,7 @@ export interface AppData {
   contracts: Contract[];
   bills: Bill[];
   reconciliations: Reconciliation[];
+  settlements: Settlement[];
 }
 
 export interface Window {

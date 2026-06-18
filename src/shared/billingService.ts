@@ -1,4 +1,4 @@
-import { BillingRule, Contract, Channel, Bill, Reconciliation, BillBreakdown, ReconciliationVariance } from './types';
+import { BillingRule, Contract, Channel, Bill, Reconciliation, BillBreakdown, ReconciliationVariance, Settlement, ItemizedVarianceResult, BillMatchRow } from './types';
 import dayjs from 'dayjs';
 
 export interface TrialCalcResult {
@@ -453,6 +453,291 @@ export function generateReconciliation(
   rec.variance = calculateReconciliationVariance(rec, periodChannelBills);
 
   return rec;
+}
+
+export function calculateItemizedVariance(
+  reconciliation: Reconciliation,
+  allBills: Bill[],
+  statementRows?: Array<{
+    roomNumber?: string;
+    tenantName?: string;
+    statementRent: number;
+    statementCommission: number;
+    statementNet: number;
+    remark?: string;
+  }>
+): ItemizedVarianceResult {
+  const rows: BillMatchRow[] = [];
+  const relatedBills = allBills.filter(b => reconciliation.bills.includes(b.id));
+  const validBills = relatedBills.filter(b => b.status !== 'voided');
+  const voidedBills = relatedBills.filter(b => b.status === 'voided');
+
+  const statementRentTotal = reconciliation.isStatementEntered && reconciliation.statementRent !== undefined
+    ? reconciliation.statementRent
+    : reconciliation.totalRent;
+  const statementCommissionTotal = reconciliation.isStatementEntered && reconciliation.statementCommission !== undefined
+    ? reconciliation.statementCommission
+    : reconciliation.commissionAmount;
+  const statementNetTotal = reconciliation.isStatementEntered && reconciliation.statementNet !== undefined
+    ? reconciliation.statementNet
+    : reconciliation.netIncome;
+
+  let matchedCount = 0;
+  let amountMismatchCount = 0;
+
+  validBills.forEach(bill => {
+    let matchStatus: BillMatchRow['status'] = 'matched';
+    let diffRent = 0;
+    let diffCommission = 0;
+    let diffNet = 0;
+
+    if (reconciliation.isStatementEntered && statementRows && statementRows.length > 0) {
+      const stmtRow = statementRows.find(
+        s => (s.roomNumber && bill.roomNumber === s.roomNumber) || (s.tenantName && bill.tenantName === s.tenantName)
+      );
+      if (stmtRow) {
+        diffRent = Math.round((stmtRow.statementRent - bill.totalAmount) * 100) / 100;
+        diffCommission = Math.round((stmtRow.statementCommission - bill.commissionAmount) * 100) / 100;
+        diffNet = Math.round((stmtRow.statementNet - bill.netIncome) * 100) / 100;
+        if (Math.abs(diffRent) > 0.01 || Math.abs(diffCommission) > 0.01 || Math.abs(diffNet) > 0.01) {
+          matchStatus = 'amount_mismatch';
+          amountMismatchCount++;
+        } else {
+          matchedCount++;
+        }
+        rows.push({
+          key: bill.id,
+          roomNumber: bill.roomNumber,
+          tenantName: bill.tenantName,
+          billId: bill.id,
+          billRent: bill.totalAmount,
+          billCommission: bill.commissionAmount,
+          billNet: bill.netIncome,
+          statementRent: stmtRow.statementRent,
+          statementCommission: stmtRow.statementCommission,
+          statementNet: stmtRow.statementNet,
+          rentDiff: diffRent,
+          commissionDiff: diffCommission,
+          netDiff: diffNet,
+          status: matchStatus,
+          remark: stmtRow.remark
+        });
+      } else {
+        matchStatus = 'only_in_bills';
+        rows.push({
+          key: bill.id,
+          roomNumber: bill.roomNumber,
+          tenantName: bill.tenantName,
+          billId: bill.id,
+          billRent: bill.totalAmount,
+          billCommission: bill.commissionAmount,
+          billNet: bill.netIncome,
+          statementRent: 0,
+          statementCommission: 0,
+          statementNet: 0,
+          rentDiff: -bill.totalAmount,
+          commissionDiff: -bill.commissionAmount,
+          netDiff: -bill.netIncome,
+          status: matchStatus,
+          remark: '系统有账单，对账单缺此笔'
+        });
+      }
+    } else {
+      matchedCount++;
+      rows.push({
+        key: bill.id,
+        roomNumber: bill.roomNumber,
+        tenantName: bill.tenantName,
+        billId: bill.id,
+        billRent: bill.totalAmount,
+        billCommission: bill.commissionAmount,
+        billNet: bill.netIncome,
+        statementRent: statementRentTotal,
+        statementCommission: statementCommissionTotal,
+        statementNet: statementNetTotal,
+        rentDiff: 0,
+        commissionDiff: 0,
+        netDiff: 0,
+        status: matchStatus
+      });
+    }
+  });
+
+  if (reconciliation.isStatementEntered && statementRows && statementRows.length > 0) {
+    statementRows.forEach((stmt, idx) => {
+      const matched = validBills.find(
+        b => (stmt.roomNumber && b.roomNumber === stmt.roomNumber) || (stmt.tenantName && b.tenantName === stmt.tenantName)
+      );
+      if (!matched) {
+        rows.push({
+          key: `stmt-${idx}`,
+          roomNumber: stmt.roomNumber,
+          tenantName: stmt.tenantName,
+          billRent: 0,
+          billCommission: 0,
+          billNet: 0,
+          statementRent: stmt.statementRent,
+          statementCommission: stmt.statementCommission,
+          statementNet: stmt.statementNet,
+          rentDiff: stmt.statementRent,
+          commissionDiff: stmt.statementCommission,
+          netDiff: stmt.statementNet,
+          status: 'only_in_statement',
+          remark: stmt.remark || '对账单有此笔，系统缺此账单'
+        });
+      }
+    });
+  }
+
+  voidedBills.forEach(bill => {
+    rows.push({
+      key: bill.id,
+      roomNumber: bill.roomNumber,
+      tenantName: bill.tenantName,
+      billId: bill.id,
+      billRent: bill.totalAmount,
+      billCommission: bill.commissionAmount,
+      billNet: bill.netIncome,
+      rentDiff: -bill.totalAmount,
+      commissionDiff: -bill.commissionAmount,
+      netDiff: -bill.netIncome,
+      status: 'voided_excluded',
+      remark: bill.voidedReason || '已作废，已排除'
+    });
+  });
+
+  const onlyInBillsCount = rows.filter(r => r.status === 'only_in_bills').length;
+  const onlyInStatementCount = rows.filter(r => r.status === 'only_in_statement').length;
+
+  const billRentTotal = Math.round(validBills.reduce((s, b) => s + b.totalAmount, 0) * 100) / 100;
+  const billCommissionTotal = Math.round(validBills.reduce((s, b) => s + b.commissionAmount, 0) * 100) / 100;
+  const billNetTotal = Math.round(validBills.reduce((s, b) => s + b.netIncome, 0) * 100) / 100;
+
+  const stmtRentRowsTotal = statementRows && statementRows.length > 0
+    ? Math.round(statementRows.reduce((s, r) => s + r.statementRent, 0) * 100) / 100
+    : statementRentTotal;
+  const stmtCommissionRowsTotal = statementRows && statementRows.length > 0
+    ? Math.round(statementRows.reduce((s, r) => s + r.statementCommission, 0) * 100) / 100
+    : statementCommissionTotal;
+  const stmtNetRowsTotal = statementRows && statementRows.length > 0
+    ? Math.round(statementRows.reduce((s, r) => s + r.statementNet, 0) * 100) / 100
+    : statementNetTotal;
+
+  return {
+    rows,
+    matchedCount,
+    onlyInBillsCount,
+    onlyInStatementCount,
+    amountMismatchCount,
+    voidedExcludedCount: voidedBills.length,
+    summary: {
+      billRentTotal,
+      billCommissionTotal,
+      billNetTotal,
+      statementRentTotal: stmtRentRowsTotal,
+      statementCommissionTotal: stmtCommissionRowsTotal,
+      statementNetTotal: stmtNetRowsTotal,
+      rentDiffTotal: Math.round((stmtRentRowsTotal - billRentTotal) * 100) / 100,
+      commissionDiffTotal: Math.round((stmtCommissionRowsTotal - billCommissionTotal) * 100) / 100,
+      netDiffTotal: Math.round((stmtNetRowsTotal - billNetTotal) * 100) / 100
+    }
+  };
+}
+
+export function generateSettlement(reconciliation: Reconciliation, allBills: Bill[]): Settlement {
+  const relatedBills = allBills.filter(b => reconciliation.bills.includes(b.id));
+  const validBills = relatedBills.filter(b => b.status !== 'voided');
+  const adjustments = reconciliation.adjustments || [];
+
+  const statementRent = reconciliation.isStatementEntered && reconciliation.statementRent !== undefined
+    ? reconciliation.statementRent
+    : reconciliation.totalRent;
+  const statementCommission = reconciliation.isStatementEntered && reconciliation.statementCommission !== undefined
+    ? reconciliation.statementCommission
+    : reconciliation.commissionAmount;
+  const statementNet = reconciliation.isStatementEntered && reconciliation.statementNet !== undefined
+    ? reconciliation.statementNet
+    : reconciliation.netIncome;
+
+  const billsRent = validBills.reduce((s, b) => s + b.totalAmount, 0);
+  const billsCommission = validBills.reduce((s, b) => s + b.commissionAmount, 0);
+  const billsNet = validBills.reduce((s, b) => s + b.netIncome, 0);
+
+  const adjRent = adjustments.reduce((s, a) => s + a.rentChange, 0);
+  const adjCommission = adjustments.reduce((s, a) => s + a.commissionChange, 0);
+  const adjNet = adjustments.reduce((s, a) => s + a.netChange, 0);
+
+  const finalRent = Math.round((statementRent + adjRent) * 100) / 100;
+  const finalCommission = Math.round((statementCommission + adjCommission) * 100) / 100;
+  const finalNet = Math.round((statementNet + adjNet) * 100) / 100;
+
+  return {
+    id: generateId('settle'),
+    reconciliationId: reconciliation.id,
+    period: reconciliation.period,
+    channelId: reconciliation.channelId,
+    channelName: reconciliation.channelName,
+    statementRent: Math.round(statementRent * 100) / 100,
+    statementCommission: Math.round(statementCommission * 100) / 100,
+    statementNet: Math.round(statementNet * 100) / 100,
+    billsRent: Math.round(billsRent * 100) / 100,
+    billsCommission: Math.round(billsCommission * 100) / 100,
+    billsNet: Math.round(billsNet * 100) / 100,
+    adjustmentsRent: Math.round(adjRent * 100) / 100,
+    adjustmentsCommission: Math.round(adjCommission * 100) / 100,
+    adjustmentsNet: Math.round(adjNet * 100) / 100,
+    finalRent,
+    finalCommission,
+    finalNet,
+    finalSettleAmount: finalNet,
+    billCount: relatedBills.length,
+    validBillCount: validBills.length,
+    adjustmentCount: adjustments.length,
+    status: 'generated',
+    createdAt: new Date().toISOString(),
+    statementAttachment: reconciliation.statementAttachment
+  };
+}
+
+export function exportSettlementVoucher(settlement: Settlement, reconciliation: Reconciliation): string {
+  const lines: string[] = [];
+  lines.push('========================================');
+  lines.push('       长租公寓 - 对账结算凭证');
+  lines.push('========================================');
+  lines.push(`凭证编号: ${settlement.id}`);
+  lines.push(`生成时间: ${dayjs(settlement.createdAt).format('YYYY-MM-DD HH:mm:ss')}`);
+  lines.push('----------------------------------------');
+  lines.push(`账期: ${settlement.period}`);
+  lines.push(`渠道: ${settlement.channelName}`);
+  lines.push(`渠道ID: ${settlement.channelId}`);
+  lines.push('----------------------------------------');
+  lines.push('【三方金额对比】');
+  lines.push(`  渠道对账单  → 租金: ¥${settlement.statementRent.toFixed(2)}  抽成: ¥${settlement.statementCommission.toFixed(2)}  净额: ¥${settlement.statementNet.toFixed(2)}`);
+  lines.push(`  系统账单汇总 → 租金: ¥${settlement.billsRent.toFixed(2)}  抽成: ¥${settlement.billsCommission.toFixed(2)}  净额: ¥${settlement.billsNet.toFixed(2)}`);
+  if (settlement.adjustmentCount > 0) {
+    lines.push(`  调整记录(${settlement.adjustmentCount}笔) → 租金: ${settlement.adjustmentsRent >= 0 ? '+' : ''}¥${settlement.adjustmentsRent.toFixed(2)}  抽成: ${settlement.adjustmentsCommission >= 0 ? '+' : ''}¥${settlement.adjustmentsCommission.toFixed(2)}  净额: ${settlement.adjustmentsNet >= 0 ? '+' : ''}¥${settlement.adjustmentsNet.toFixed(2)}`);
+  }
+  lines.push('----------------------------------------');
+  lines.push('【最终结算金额】');
+  lines.push(`  结算租金: ¥${settlement.finalRent.toFixed(2)}`);
+  lines.push(`  结算抽成: ¥${settlement.finalCommission.toFixed(2)}`);
+  lines.push(`  应收净额: ¥${settlement.finalNet.toFixed(2)}`);
+  lines.push('----------------------------------------');
+  lines.push(`关联账单: 共 ${settlement.billCount} 条（有效 ${settlement.validBillCount} 条）`);
+  if (settlement.statementAttachment) {
+    lines.push(`对账单附件: 编号 ${settlement.statementAttachment.attachmentNo} / 文件 ${settlement.statementAttachment.sourceFileName}`);
+  }
+  if (settlement.remark) {
+    lines.push(`备注: ${settlement.remark}`);
+  }
+  lines.push('----------------------------------------');
+  lines.push(`对账状态: ${reconciliation.status === 'confirmed' ? '已确认' : reconciliation.status === 'settled' ? '已结算' : '草稿'}`);
+  lines.push(`结算状态: ${settlement.status === 'settled' ? '已完成结算' : '待结算'}`);
+  if (settlement.settledAt) {
+    lines.push(`结算时间: ${dayjs(settlement.settledAt).format('YYYY-MM-DD HH:mm:ss')}`);
+  }
+  lines.push('========================================');
+  return lines.join('\n');
 }
 
 export function generateId(prefix: string): string {

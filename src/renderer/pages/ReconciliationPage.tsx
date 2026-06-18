@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Table,
   Button,
@@ -49,15 +49,20 @@ import {
   FileAddOutlined,
   SyncOutlined,
   InfoCircleOutlined,
-  BellOutlined
+  BellOutlined,
+  FileTextOutlined,
+  DownloadOutlined,
+  PaperClipOutlined,
+  FilePdfOutlined
 } from '@ant-design/icons';
 import { useAppStore } from '../store/useAppStore';
-import { Reconciliation, Bill, ReconciliationVariance, VarianceDetailType } from '@/shared/types';
+import { Reconciliation, Bill, ReconciliationVariance, VarianceDetailType, BillMatchStatus, Settlement } from '@/shared/types';
 import {
   generateReconciliation,
   countMonthlyContracts,
   calculateReconciliationVariance,
-  isContractInMonth
+  isContractInMonth,
+  exportSettlementVoucher
 } from '@/shared/billingService';
 import dayjs from 'dayjs';
 
@@ -68,13 +73,18 @@ const { Text, Paragraph } = Typography;
 const ReconciliationPage: React.FC = () => {
   const {
     data,
+    loaded,
     addReconciliations,
     updateReconciliation,
     deleteReconciliation,
     refreshReconciliationVariance,
+    refreshAllReconciliationsVariances,
     enterReconciliationStatement,
     addReconciliationAdjustment,
-    includeBillInReconciliation
+    includeBillInReconciliation,
+    addSettlement,
+    getSettlementByReconciliation,
+    markSettlementDone
   } = useAppStore();
 
   const [period, setPeriod] = useState<string>(dayjs().format('YYYY-MM'));
@@ -82,9 +92,27 @@ const ReconciliationPage: React.FC = () => {
   const [viewingRec, setViewingRec] = useState<Reconciliation | null>(null);
   const [statementModalOpen, setStatementModalOpen] = useState(false);
   const [adjustmentModalOpen, setAdjustmentModalOpen] = useState(false);
+  const [settlementModalOpen, setSettlementModalOpen] = useState(false);
   const [statementForm] = Form.useForm();
   const [adjustmentForm] = Form.useForm();
   const [detailTab, setDetailTab] = useState<string>('overview');
+  const [itemizedFilter, setItemizedFilter] = useState<string>('all');
+  const [viewingSettlement, setViewingSettlement] = useState<Settlement | null>(null);
+
+  useEffect(() => {
+    if (loaded && data.reconciliations.length > 0) {
+      const needsRefresh = data.reconciliations.some(r => !r.variance || !r.variance.itemized);
+      if (needsRefresh) {
+        refreshAllReconciliationsVariances();
+      }
+    }
+  }, [loaded, data.reconciliations.length]);
+
+  useEffect(() => {
+    if (loaded) {
+      refreshAllReconciliationsVariances();
+    }
+  }, [loaded, period]);
 
   const periodsWithBills = useMemo(() => {
     const set = new Set<string>();
@@ -103,6 +131,7 @@ const ReconciliationPage: React.FC = () => {
     const withVariance = periodRecs.filter(r => r.variance?.hasVariance).length;
     const withStatement = periodRecs.filter(r => r.isStatementEntered).length;
     const withRegen = periodRecs.filter(r => (r.variance?.regenNotIncludedCount || 0) > 0).length;
+    const periodSettlements = data.settlements.filter(s => s.period === period);
     return {
       count: periodRecs.length,
       totalRent: periodRecs.reduce((s, r) => s + r.totalRent, 0),
@@ -111,9 +140,11 @@ const ReconciliationPage: React.FC = () => {
       settled: periodRecs.filter(r => r.status === 'settled').length,
       withVariance,
       withStatement,
-      withRegen
+      withRegen,
+      settlementCount: periodSettlements.length,
+      totalSettleAmount: periodSettlements.reduce((s, st) => s + st.finalSettleAmount, 0)
     };
-  }, [data.reconciliations, period]);
+  }, [data.reconciliations, data.settlements, period]);
 
   const pendingChannels = useMemo(() => {
     const existingChannelIds = new Set(
@@ -170,7 +201,9 @@ const ReconciliationPage: React.FC = () => {
       statementRent: rec.isStatementEntered ? rec.statementRent : rec.totalRent,
       statementCommission: rec.isStatementEntered ? rec.statementCommission : rec.commissionAmount,
       statementNet: rec.isStatementEntered ? rec.statementNet : rec.netIncome,
-      statementRemark: rec.statementRemark || ''
+      statementRemark: rec.statementRemark || '',
+      attachmentNo: rec.statementAttachment?.attachmentNo || '',
+      sourceFileName: rec.statementAttachment?.sourceFileName || ''
     });
     setStatementModalOpen(true);
   };
@@ -179,11 +212,26 @@ const ReconciliationPage: React.FC = () => {
     try {
       const values = await statementForm.validateFields();
       if (!viewingRec) return;
-      enterReconciliationStatement(viewingRec.id, values);
-      const updated = data.reconciliations.find(r => r.id === viewingRec.id);
-      if (updated) {
-        setViewingRec(updated);
-      }
+      const attachment = values.attachmentNo || values.sourceFileName
+        ? {
+            attachmentNo: values.attachmentNo || '',
+            sourceFileName: values.sourceFileName || '',
+            uploadedAt: viewingRec.statementAttachment?.uploadedAt || new Date().toISOString()
+          }
+        : undefined;
+      enterReconciliationStatement(viewingRec.id, {
+        statementRent: values.statementRent,
+        statementCommission: values.statementCommission,
+        statementNet: values.statementNet,
+        statementRemark: values.statementRemark,
+        statementAttachment: attachment
+      });
+      setTimeout(() => {
+        const updated = data.reconciliations.find(r => r.id === viewingRec.id);
+        if (updated) {
+          setViewingRec(updated);
+        }
+      }, 50);
       setStatementModalOpen(false);
       message.success('对账单已录入');
       notification.info({
@@ -255,22 +303,53 @@ const ReconciliationPage: React.FC = () => {
   };
 
   const handleSettle = (rec: Reconciliation) => {
-    const variance = calculateReconciliationVariance(
-      rec,
-      data.bills.filter(b => rec.bills.includes(b.id))
-    );
-    if (variance.hasVariance) {
-      Modal.warning({
-        title: '存在差异，无法结算',
-        content: '请先确认差异并完成对账确认后再进行结算。'
-      });
-      return;
+    if (rec.settlementId) {
+      const existing = data.settlements.find(s => s.id === rec.settlementId);
+      if (existing) {
+        setViewingSettlement(existing);
+        setSettlementModalOpen(true);
+        return;
+      }
     }
-    updateReconciliation(rec.id, {
-      status: 'settled',
-      settledAt: new Date().toISOString(),
-      variance
-    });
+    const settlementId = addSettlement(rec.id);
+    if (settlementId) {
+      const settlement = data.settlements.find(s => s.id === settlementId);
+      if (settlement) {
+        setViewingSettlement(settlement);
+      }
+      setTimeout(() => {
+        const updated = data.reconciliations.find(r => r.id === rec.id);
+        if (updated) {
+          setViewingRec(updated);
+        }
+      }, 50);
+      message.success('结算单已生成');
+      setSettlementModalOpen(true);
+    }
+  };
+
+  const handleExportVoucher = () => {
+    if (!viewingSettlement || !viewingRec) return;
+    const content = exportSettlementVoucher(viewingSettlement, viewingRec);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `结算凭证_${viewingSettlement.period}_${viewingSettlement.channelName}_${dayjs().format('YYYYMMDDHHmm')}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    message.success('结算凭证已导出');
+  };
+
+  const handleMarkSettleDone = () => {
+    if (!viewingSettlement) return;
+    markSettlementDone(viewingSettlement.id);
+    const updated = data.settlements.find(s => s.id === viewingSettlement.id);
+    if (updated) {
+      setViewingSettlement(updated);
+    }
     message.success('已完成结算');
   };
 
@@ -352,6 +431,23 @@ const ReconciliationPage: React.FC = () => {
         return <Tag color="purple">重算未纳入</Tag>;
       case 'amount_mismatch':
         return <Tag color="orange">金额不匹配</Tag>;
+      default:
+        return <Tag>未知</Tag>;
+    }
+  };
+
+  const renderMatchStatusTag = (status: BillMatchStatus) => {
+    switch (status) {
+      case 'matched':
+        return <Tag color="green" icon={<CheckCircleTwoTone twoToneColor="#52c41a" />}>完全一致</Tag>;
+      case 'only_in_bills':
+        return <Tag color="orange" icon={<WarningOutlined />}>系统有、对账缺</Tag>;
+      case 'only_in_statement':
+        return <Tag color="magenta" icon={<WarningOutlined />}>对账有、系统缺</Tag>;
+      case 'amount_mismatch':
+        return <Tag color="red" icon={<CloseCircleTwoTone twoToneColor="#ff4d4f" />}>金额不一致</Tag>;
+      case 'voided_excluded':
+        return <Tag color="default" icon={<DeleteOutlined />}>作废已排除</Tag>;
       default:
         return <Tag>未知</Tag>;
     }
@@ -458,9 +554,28 @@ const ReconciliationPage: React.FC = () => {
       }
     },
     {
+      title: '结算单',
+      key: 'settlement',
+      width: 110,
+      render: (_: any, r: Reconciliation) => {
+        if (!r.settlementId) {
+          return <Tag color="default">未生成</Tag>;
+        }
+        const st = data.settlements.find(s => s.id === r.settlementId);
+        if (!st) return <Tag color="default">未生成</Tag>;
+        return (
+          <Tooltip title={`${st.status === 'settled' ? '已完成结算' : '待结算'} · 应结 ¥${st.finalSettleAmount.toFixed(2)}`}>
+            <Tag color={st.status === 'settled' ? 'green' : 'blue'} icon={<FileTextOutlined />}>
+              {st.status === 'settled' ? '已结算' : '待结算'}
+            </Tag>
+          </Tooltip>
+        );
+      }
+    },
+    {
       title: '操作',
       key: 'actions',
-      width: 320,
+      width: 400,
       fixed: 'right' as const,
       render: (_: any, record: Reconciliation) => (
         <Space size="small" wrap>
@@ -493,7 +608,24 @@ const ReconciliationPage: React.FC = () => {
           )}
           {record.status === 'confirmed' && (
             <Button type="link" size="small" icon={<DollarOutlined />} onClick={() => handleSettle(record)}>
-              结算
+              生成结算单
+            </Button>
+          )}
+          {record.status === 'settled' && record.settlementId && (
+            <Button
+              type="link"
+              size="small"
+              icon={<FileTextOutlined />}
+              onClick={() => {
+                const st = data.settlements.find(s => s.id === record.settlementId);
+                if (st) {
+                  setViewingRec(record);
+                  setViewingSettlement(st);
+                  setSettlementModalOpen(true);
+                }
+              }}
+            >
+              结算单
             </Button>
           )}
           {(record.status === 'confirmed' || record.status === 'settled') && (
@@ -557,6 +689,29 @@ const ReconciliationPage: React.FC = () => {
                       <Tag color="default">未录入</Tag>
                     )}
                   </Descriptions.Item>
+                  {rec.statementAttachment && (
+                    <>
+                      <Descriptions.Item label="附件编号">
+                        <Space>
+                          <PaperClipOutlined style={{ color: '#1677ff' }} />
+                          <Text code>{rec.statementAttachment.attachmentNo || '-'}</Text>
+                        </Space>
+                      </Descriptions.Item>
+                      <Descriptions.Item label="来源文件">
+                        <Text>{rec.statementAttachment.sourceFileName || '-'}</Text>
+                      </Descriptions.Item>
+                      <Descriptions.Item label="上传时间">
+                        {rec.statementAttachment.uploadedAt
+                          ? dayjs(rec.statementAttachment.uploadedAt).format('YYYY-MM-DD HH:mm')
+                          : '-'}
+                      </Descriptions.Item>
+                    </>
+                  )}
+                  {rec.statementRemark && (
+                    <Descriptions.Item label="对账单备注">
+                      <Text type="secondary">{rec.statementRemark}</Text>
+                    </Descriptions.Item>
+                  )}
                 </Descriptions>
               </Card>
             </Col>
@@ -944,6 +1099,335 @@ const ReconciliationPage: React.FC = () => {
             <Empty description="暂无调整记录" />
           )}
         </Tabs.TabPane>
+
+        <Tabs.TabPane tab={
+          <span>
+            <FileSearchOutlined style={{ color: '#fa8c16' }} /> 单据级差异核对
+          </span>
+        } key="itemized">
+          {rec.variance?.itemized ? (() => {
+            const itemized = rec.variance.itemized;
+            const filteredRows = itemizedFilter === 'all'
+              ? itemized.rows
+              : itemized.rows.filter(r => r.status === itemizedFilter);
+            return (
+              <div>
+                <Alert
+                  type="info"
+                  showIcon
+                  icon={<FileSearchOutlined />}
+                  message="逐笔单据核对结果"
+                  description={
+                    <Space size="middle" wrap>
+                      <Tag color="green">完全一致 {itemized.matchedCount}</Tag>
+                      <Tag color="orange">系统有、对账缺 {itemized.onlyInBillsCount}</Tag>
+                      <Tag color="magenta">对账有、系统缺 {itemized.onlyInStatementCount}</Tag>
+                      <Tag color="red">金额不一致 {itemized.amountMismatchCount}</Tag>
+                      <Tag color="default">作废已排除 {itemized.voidedExcludedCount}</Tag>
+                    </Space>
+                  }
+                  style={{ marginBottom: 12 }}
+                />
+                <div style={{ marginBottom: 12 }}>
+                  <Space>
+                    <span style={{ color: '#666', fontSize: 12 }}>筛选:</span>
+                    <Select size="small" value={itemizedFilter} onChange={setItemizedFilter} style={{ width: 160 }}>
+                      <Option value="all">全部单据 ({itemized.rows.length})</Option>
+                      <Option value="matched">完全一致 ({itemized.matchedCount})</Option>
+                      <Option value="only_in_bills">系统有、对账缺 ({itemized.onlyInBillsCount})</Option>
+                      <Option value="only_in_statement">对账有、系统缺 ({itemized.onlyInStatementCount})</Option>
+                      <Option value="amount_mismatch">金额不一致 ({itemized.amountMismatchCount})</Option>
+                      <Option value="voided_excluded">作废已排除 ({itemized.voidedExcludedCount})</Option>
+                    </Select>
+                  </Space>
+                </div>
+                <Table
+                  size="small"
+                  dataSource={filteredRows}
+                  rowKey="key"
+                  pagination={{ pageSize: 8 }}
+                  scroll={{ x: 1300 }}
+                  columns={[
+                    { title: '匹配状态', key: 'status', width: 140, render: (_: any, r: any) => renderMatchStatusTag(r.status) },
+                    { title: '房间号', dataIndex: 'roomNumber', width: 80 },
+                    { title: '租户', dataIndex: 'tenantName', width: 90 },
+                    {
+                      title: '系统账单租金',
+                      dataIndex: 'billRent',
+                      width: 110,
+                      render: (v: number, r: any) => r.status === 'voided_excluded'
+                        ? <span style={{ color: '#bfbfbf', textDecoration: 'line-through' }}>¥{v.toFixed(2)}</span>
+                        : <strong>¥{v.toFixed(2)}</strong>
+                    },
+                    {
+                      title: '系统账单抽成',
+                      dataIndex: 'billCommission',
+                      width: 110,
+                      render: (v: number, r: any) => r.status === 'voided_excluded'
+                        ? <span style={{ color: '#bfbfbf', textDecoration: 'line-through' }}>¥{v.toFixed(2)}</span>
+                        : <span style={{ color: '#fa8c16' }}>¥{v.toFixed(2)}</span>
+                    },
+                    {
+                      title: '系统账单净额',
+                      dataIndex: 'billNet',
+                      width: 110,
+                      render: (v: number, r: any) => r.status === 'voided_excluded'
+                        ? <span style={{ color: '#bfbfbf', textDecoration: 'line-through' }}>¥{v.toFixed(2)}</span>
+                        : <span style={{ color: '#52c41a' }}>¥{v.toFixed(2)}</span>
+                    },
+                    {
+                      title: '对账单租金',
+                      dataIndex: 'statementRent',
+                      width: 110,
+                      render: (v?: number) => v !== undefined && v !== null ? `¥${v.toFixed(2)}` : '-'
+                    },
+                    {
+                      title: '对账单抽成',
+                      dataIndex: 'statementCommission',
+                      width: 110,
+                      render: (v?: number) => v !== undefined && v !== null ? `¥${v.toFixed(2)}` : '-'
+                    },
+                    {
+                      title: '对账单净额',
+                      dataIndex: 'statementNet',
+                      width: 110,
+                      render: (v?: number) => v !== undefined && v !== null ? `¥${v.toFixed(2)}` : '-'
+                    },
+                    {
+                      title: '租金差额',
+                      dataIndex: 'rentDiff',
+                      width: 100,
+                      render: (v: number) => Math.abs(v) < 0.01
+                        ? <Tag color="green">0</Tag>
+                        : <Tag color={v > 0 ? 'orange' : 'red'}>
+                            {v > 0 ? '+' : ''}¥{v.toFixed(2)}
+                          </Tag>
+                    },
+                    { title: '备注', dataIndex: 'remark', width: 160, render: (v?: string) => v || '-' }
+                  ]}
+                />
+                <Divider style={{ margin: '16px 0 12px' }} />
+                <Row gutter={16}>
+                  <Col span={8}>
+                    <Card size="small" title="系统账单汇总">
+                      <Descriptions column={1} size="small">
+                        <Descriptions.Item label="租金合计">¥{itemized.summary.billRentTotal.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="抽成合计">¥{itemized.summary.billCommissionTotal.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="净额合计">
+                          <strong style={{ color: '#52c41a' }}>¥{itemized.summary.billNetTotal.toFixed(2)}</strong>
+                        </Descriptions.Item>
+                      </Descriptions>
+                    </Card>
+                  </Col>
+                  <Col span={8}>
+                    <Card size="small" title="渠道对账单汇总">
+                      <Descriptions column={1} size="small">
+                        <Descriptions.Item label="租金合计">¥{itemized.summary.statementRentTotal.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="抽成合计">¥{itemized.summary.statementCommissionTotal.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="净额合计">
+                          <strong style={{ color: '#1677ff' }}>¥{itemized.summary.statementNetTotal.toFixed(2)}</strong>
+                        </Descriptions.Item>
+                      </Descriptions>
+                    </Card>
+                  </Col>
+                  <Col span={8}>
+                    <Card size="small" title="总差额（对账 - 系统）" style={{ borderColor: '#faad14' }}>
+                      <Descriptions column={1} size="small">
+                        <Descriptions.Item label="租金差额">
+                          {Math.abs(itemized.summary.rentDiffTotal) < 0.01
+                            ? <Tag color="green">0</Tag>
+                            : <Tag color={itemized.summary.rentDiffTotal > 0 ? 'orange' : 'red'}>
+                                {itemized.summary.rentDiffTotal > 0 ? '+' : ''}¥{itemized.summary.rentDiffTotal.toFixed(2)}
+                              </Tag>}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="抽成差额">
+                          {Math.abs(itemized.summary.commissionDiffTotal) < 0.01
+                            ? <Tag color="green">0</Tag>
+                            : <Tag color={itemized.summary.commissionDiffTotal > 0 ? 'orange' : 'red'}>
+                                {itemized.summary.commissionDiffTotal > 0 ? '+' : ''}¥{itemized.summary.commissionDiffTotal.toFixed(2)}
+                              </Tag>}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="净额差额">
+                          {Math.abs(itemized.summary.netDiffTotal) < 0.01
+                            ? <Tag color="green">0</Tag>
+                            : <Tag color={itemized.summary.netDiffTotal > 0 ? 'orange' : 'red'}>
+                                {itemized.summary.netDiffTotal > 0 ? '+' : ''}¥{itemized.summary.netDiffTotal.toFixed(2)}
+                              </Tag>}
+                        </Descriptions.Item>
+                      </Descriptions>
+                    </Card>
+                  </Col>
+                </Row>
+                {!rec.isStatementEntered && (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    icon={<WarningOutlined />}
+                    message="尚未录入渠道对账单"
+                    description="请先点击「录入对账单」填写渠道提供的逐笔金额，才能进行单据级核对。"
+                    style={{ marginTop: 12 }}
+                  />
+                )}
+              </div>
+            );
+          })() : (
+            <Empty description="暂无单据级核对结果，点击「核差异」或录入对账单后自动生成" />
+          )}
+        </Tabs.TabPane>
+
+        <Tabs.TabPane tab={
+          <span>
+            <FileTextOutlined style={{ color: '#13c2c2' }} /> 结算单
+          </span>
+        } key="settlement">
+          {(() => {
+            const settlement = rec.settlementId
+              ? data.settlements.find(s => s.id === rec.settlementId)
+              : undefined;
+            if (!settlement) {
+              return (
+                <div>
+                  <Alert
+                    type="info"
+                    showIcon
+                    icon={<FileTextOutlined />}
+                    message="尚未生成结算单"
+                    description="对账确认后，可点击「生成结算单」进行结算并导出凭证。已确认状态方可结算。"
+                    style={{ marginBottom: 16 }}
+                  />
+                  <Button
+                    type="primary"
+                    icon={<DollarOutlined />}
+                    disabled={rec.status === 'draft'}
+                    onClick={() => handleSettle(rec)}
+                  >
+                    {rec.status === 'draft' ? '草稿状态请先确认对账' : '生成结算单'}
+                  </Button>
+                </div>
+              );
+            }
+            return (
+              <div>
+                <Row gutter={16} style={{ marginBottom: 16 }}>
+                  <Col span={8}>
+                    <Card size="small">
+                      <Statistic
+                        title={<span><DollarOutlined style={{ color: '#13c2c2' }} /> 最终应收净额</span>}
+                        value={settlement.finalSettleAmount}
+                        precision={2}
+                        prefix="¥"
+                        valueStyle={{ color: '#13c2c2' }}
+                      />
+                    </Card>
+                  </Col>
+                  <Col span={8}>
+                    <Card size="small">
+                      <Statistic
+                        title="结算状态"
+                        value={settlement.status === 'settled' ? '已完成结算' : '待结算'}
+                        valueStyle={{ color: settlement.status === 'settled' ? '#52c41a' : '#fa8c16' }}
+                      />
+                    </Card>
+                  </Col>
+                  <Col span={8}>
+                    <Card size="small">
+                      <Statistic
+                        title="生成时间"
+                        value={dayjs(settlement.createdAt).format('MM-DD HH:mm')}
+                      />
+                    </Card>
+                  </Col>
+                </Row>
+                <Row gutter={16} style={{ marginBottom: 16 }}>
+                  <Col span={8}>
+                    <Card size="small" title="渠道对账单" type="inner">
+                      <Descriptions column={1} size="small">
+                        <Descriptions.Item label="租金">¥{settlement.statementRent.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="抽成">¥{settlement.statementCommission.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="净额">¥{settlement.statementNet.toFixed(2)}</Descriptions.Item>
+                      </Descriptions>
+                    </Card>
+                  </Col>
+                  <Col span={8}>
+                    <Card size="small" title="系统账单汇总" type="inner">
+                      <Descriptions column={1} size="small">
+                        <Descriptions.Item label="租金">¥{settlement.billsRent.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="抽成">¥{settlement.billsCommission.toFixed(2)}</Descriptions.Item>
+                        <Descriptions.Item label="净额">¥{settlement.billsNet.toFixed(2)}</Descriptions.Item>
+                      </Descriptions>
+                    </Card>
+                  </Col>
+                  <Col span={8}>
+                    <Card size="small" title="调整记录" type="inner">
+                      <Descriptions column={1} size="small">
+                        <Descriptions.Item label="笔数">{settlement.adjustmentCount} 笔</Descriptions.Item>
+                        <Descriptions.Item label="租金调整">
+                          {settlement.adjustmentsRent >= 0 ? '+' : ''}¥{settlement.adjustmentsRent.toFixed(2)}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="抽成调整">
+                          {settlement.adjustmentsCommission >= 0 ? '+' : ''}¥{settlement.adjustmentsCommission.toFixed(2)}
+                        </Descriptions.Item>
+                        <Descriptions.Item label="净额调整">
+                          {settlement.adjustmentsNet >= 0 ? '+' : ''}¥{settlement.adjustmentsNet.toFixed(2)}
+                        </Descriptions.Item>
+                      </Descriptions>
+                    </Card>
+                  </Col>
+                </Row>
+                <Card size="small" title="最终结算金额" style={{ marginBottom: 16, borderColor: '#13c2c2', background: '#e6fffb' }}>
+                  <Descriptions column={3} size="small">
+                    <Descriptions.Item label="结算租金">
+                      <strong style={{ color: '#1677ff', fontSize: 15 }}>¥{settlement.finalRent.toFixed(2)}</strong>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="结算抽成">
+                      <strong style={{ color: '#fa8c16', fontSize: 15 }}>¥{settlement.finalCommission.toFixed(2)}</strong>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="应收净额">
+                      <strong style={{ color: '#13c2c2', fontSize: 18 }}>¥{settlement.finalNet.toFixed(2)}</strong>
+                    </Descriptions.Item>
+                  </Descriptions>
+                </Card>
+                <Descriptions column={3} size="small" bordered style={{ marginBottom: 16 }}>
+                  <Descriptions.Item label="关联账单">共 {settlement.billCount} 条，有效 {settlement.validBillCount} 条</Descriptions.Item>
+                  <Descriptions.Item label="凭证编号">
+                    <Text code>{settlement.id}</Text>
+                  </Descriptions.Item>
+                  {settlement.statementAttachment && (
+                    <Descriptions.Item label="对账单附件">
+                      <Space>
+                        <PaperClipOutlined />
+                        <Text>{settlement.statementAttachment.attachmentNo || '-'}</Text>
+                        <Text type="secondary">{settlement.statementAttachment.sourceFileName}</Text>
+                      </Space>
+                    </Descriptions.Item>
+                  )}
+                </Descriptions>
+                <Space wrap>
+                  <Button
+                    type="primary"
+                    icon={<DownloadOutlined />}
+                    onClick={handleExportVoucher}
+                  >
+                    导出对账结算凭证
+                  </Button>
+                  {settlement.status !== 'settled' && (
+                    <Button
+                      icon={<CheckCircleOutlined />}
+                      onClick={handleMarkSettleDone}
+                    >
+                      标记完成结算
+                    </Button>
+                  )}
+                  {settlement.settledAt && (
+                    <Tag color="green">
+                      已完成结算 · {dayjs(settlement.settledAt).format('YYYY-MM-DD HH:mm')}
+                    </Tag>
+                  )}
+                </Space>
+              </div>
+            );
+          })()}
+        </Tabs.TabPane>
       </Tabs>
     );
   };
@@ -1045,12 +1529,22 @@ const ReconciliationPage: React.FC = () => {
             />
           </Card>
         </Col>
-        <Col span={4}>
+        <Col span={3}>
+          <Card size="small">
+            <Statistic
+              title={<span><FileTextOutlined style={{ marginRight: 4, color: '#13c2c2' }} />结算单数</span>}
+              value={recStats.settlementCount}
+              suffix="单"
+              valueStyle={{ color: '#13c2c2' }}
+            />
+          </Card>
+        </Col>
+        <Col span={3}>
           <Card size="small">
             <Statistic title="租金总额" value={recStats.totalRent} precision={2} prefix="¥" />
           </Card>
         </Col>
-        <Col span={4}>
+        <Col span={3}>
           <Card size="small">
             <Statistic
               title="抽成合计"
@@ -1061,10 +1555,10 @@ const ReconciliationPage: React.FC = () => {
             />
           </Card>
         </Col>
-        <Col span={4}>
+        <Col span={3}>
           <Card size="small">
             <Statistic
-              title="实收净额合计"
+              title="应收净额合计"
               value={recStats.totalNet}
               precision={2}
               prefix="¥"
@@ -1091,7 +1585,7 @@ const ReconciliationPage: React.FC = () => {
           dataSource={filteredRecs}
           rowKey="id"
           pagination={{ pageSize: 8 }}
-          scroll={{ x: 1800 }}
+          scroll={{ x: 2000 }}
         />
       </div>
 
@@ -1099,7 +1593,7 @@ const ReconciliationPage: React.FC = () => {
         title={<span><FileSearchOutlined style={{ color: '#1677ff' }} /> 对账明细详情</span>}
         open={!!viewingRec}
         onCancel={() => setViewingRec(null)}
-        width={1000}
+        width={1100}
         footer={[
           <Button key="close" onClick={() => setViewingRec(null)}>关闭</Button>,
           viewingRec && (
@@ -1113,9 +1607,19 @@ const ReconciliationPage: React.FC = () => {
             }}>确认对账</Button>
           ),
           viewingRec?.status === 'confirmed' && (
-            <Button key="settle" type="primary" onClick={() => {
+            <Button key="settle" type="primary" icon={<DollarOutlined />} onClick={() => {
               handleSettle(viewingRec);
-            }}>完成结算</Button>
+            }}>生成结算单</Button>
+          ),
+          viewingRec?.status === 'settled' && viewingRec?.settlementId && (
+            <Button key="view-settle" type="primary" icon={<FileTextOutlined />} onClick={() => {
+              const st = data.settlements.find(s => s.id === viewingRec!.settlementId);
+              if (st) {
+                setViewingSettlement(st);
+                setSettlementModalOpen(true);
+              }
+              setDetailTab('settlement');
+            }}>查看结算单</Button>
           )
         ]}
       >
@@ -1131,7 +1635,7 @@ const ReconciliationPage: React.FC = () => {
         open={statementModalOpen}
         onCancel={() => setStatementModalOpen(false)}
         onOk={handleSaveStatement}
-        width={520}
+        width={560}
         okText="保存并核对差异"
       >
         {viewingRec && (
@@ -1191,8 +1695,23 @@ const ReconciliationPage: React.FC = () => {
                   </Form.Item>
                 </Col>
               </Row>
+              <Divider style={{ margin: '8px 0 12px' }}>
+                <span style={{ fontSize: 12, color: '#999' }}>附件说明</span>
+              </Divider>
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item label="附件编号" name="attachmentNo">
+                    <Input placeholder="如 FD-2025-06-001" prefix={<PaperClipOutlined />} />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item label="来源文件名" name="sourceFileName">
+                    <Input placeholder="如 某渠道6月对账明细.xlsx" />
+                  </Form.Item>
+                </Col>
+              </Row>
               <Form.Item label="备注说明" name="statementRemark">
-                <TextArea rows={3} placeholder="对账单附件编号、差异原因说明等" />
+                <TextArea rows={2} placeholder="差异原因说明、对账联系人等" />
               </Form.Item>
               <div style={{
                 padding: '10px 12px',
@@ -1266,6 +1785,139 @@ const ReconciliationPage: React.FC = () => {
                 </Col>
               </Row>
             </Form>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        title={<span><FileTextOutlined style={{ color: '#13c2c2' }} /> 结算单详情</span>}
+        open={settlementModalOpen}
+        onCancel={() => setSettlementModalOpen(false)}
+        width={860}
+        footer={[
+          <Button key="close" onClick={() => setSettlementModalOpen(false)}>关闭</Button>,
+          viewingSettlement && viewingSettlement.status !== 'settled' && (
+            <Button key="done" icon={<CheckCircleOutlined />} onClick={handleMarkSettleDone}>
+              标记完成结算
+            </Button>
+          ),
+          <Button key="export" type="primary" icon={<DownloadOutlined />} onClick={handleExportVoucher}>
+            导出对账结算凭证
+          </Button>
+        ]}
+      >
+        {viewingSettlement && viewingRec && (
+          <div>
+            <Row gutter={16} style={{ marginBottom: 16 }}>
+              <Col span={8}>
+                <Card size="small">
+                  <Statistic
+                    title={<span><DollarOutlined style={{ color: '#13c2c2' }} /> 最终应收净额</span>}
+                    value={viewingSettlement.finalSettleAmount}
+                    precision={2}
+                    prefix="¥"
+                    valueStyle={{ color: '#13c2c2' }}
+                  />
+                </Card>
+              </Col>
+              <Col span={8}>
+                <Card size="small">
+                  <Statistic
+                    title="结算状态"
+                    value={viewingSettlement.status === 'settled' ? '已完成结算' : '待结算'}
+                    valueStyle={{ color: viewingSettlement.status === 'settled' ? '#52c41a' : '#fa8c16' }}
+                  />
+                </Card>
+              </Col>
+              <Col span={8}>
+                <Card size="small">
+                  <Statistic
+                    title="生成时间"
+                    value={dayjs(viewingSettlement.createdAt).format('MM-DD HH:mm')}
+                  />
+                </Card>
+              </Col>
+            </Row>
+            <Row gutter={16} style={{ marginBottom: 16 }}>
+              <Col span={8}>
+                <Card size="small" title="渠道对账单" type="inner">
+                  <Descriptions column={1} size="small">
+                    <Descriptions.Item label="租金">¥{viewingSettlement.statementRent.toFixed(2)}</Descriptions.Item>
+                    <Descriptions.Item label="抽成">¥{viewingSettlement.statementCommission.toFixed(2)}</Descriptions.Item>
+                    <Descriptions.Item label="净额">¥{viewingSettlement.statementNet.toFixed(2)}</Descriptions.Item>
+                  </Descriptions>
+                </Card>
+              </Col>
+              <Col span={8}>
+                <Card size="small" title="系统账单汇总" type="inner">
+                  <Descriptions column={1} size="small">
+                    <Descriptions.Item label="租金">¥{viewingSettlement.billsRent.toFixed(2)}</Descriptions.Item>
+                    <Descriptions.Item label="抽成">¥{viewingSettlement.billsCommission.toFixed(2)}</Descriptions.Item>
+                    <Descriptions.Item label="净额">¥{viewingSettlement.billsNet.toFixed(2)}</Descriptions.Item>
+                  </Descriptions>
+                </Card>
+              </Col>
+              <Col span={8}>
+                <Card size="small" title="调整记录" type="inner">
+                  <Descriptions column={1} size="small">
+                    <Descriptions.Item label="笔数">{viewingSettlement.adjustmentCount} 笔</Descriptions.Item>
+                    <Descriptions.Item label="租金调整">
+                      {viewingSettlement.adjustmentsRent >= 0 ? '+' : ''}¥{viewingSettlement.adjustmentsRent.toFixed(2)}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="抽成调整">
+                      {viewingSettlement.adjustmentsCommission >= 0 ? '+' : ''}¥{viewingSettlement.adjustmentsCommission.toFixed(2)}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="净额调整">
+                      {viewingSettlement.adjustmentsNet >= 0 ? '+' : ''}¥{viewingSettlement.adjustmentsNet.toFixed(2)}
+                    </Descriptions.Item>
+                  </Descriptions>
+                </Card>
+              </Col>
+            </Row>
+            <Card size="small" title="最终结算金额" style={{ marginBottom: 16, borderColor: '#13c2c2', background: '#e6fffb' }}>
+              <Descriptions column={3} size="small">
+                <Descriptions.Item label="结算租金">
+                  <strong style={{ color: '#1677ff', fontSize: 15 }}>¥{viewingSettlement.finalRent.toFixed(2)}</strong>
+                </Descriptions.Item>
+                <Descriptions.Item label="结算抽成">
+                  <strong style={{ color: '#fa8c16', fontSize: 15 }}>¥{viewingSettlement.finalCommission.toFixed(2)}</strong>
+                </Descriptions.Item>
+                <Descriptions.Item label="应收净额">
+                  <strong style={{ color: '#13c2c2', fontSize: 18 }}>¥{viewingSettlement.finalNet.toFixed(2)}</strong>
+                </Descriptions.Item>
+              </Descriptions>
+            </Card>
+            <Descriptions column={2} size="small" bordered>
+              <Descriptions.Item label="账期">{viewingSettlement.period}</Descriptions.Item>
+              <Descriptions.Item label="渠道">{viewingSettlement.channelName}</Descriptions.Item>
+              <Descriptions.Item label="关联账单">共 {viewingSettlement.billCount} 条，有效 {viewingSettlement.validBillCount} 条</Descriptions.Item>
+              <Descriptions.Item label="凭证编号">
+                <Text code>{viewingSettlement.id}</Text>
+              </Descriptions.Item>
+              {viewingSettlement.statementAttachment && (
+                <>
+                  <Descriptions.Item label="对账单附件编号">
+                    <Space>
+                      <PaperClipOutlined />
+                      <Text code>{viewingSettlement.statementAttachment.attachmentNo}</Text>
+                    </Space>
+                  </Descriptions.Item>
+                  <Descriptions.Item label="附件来源文件">{viewingSettlement.statementAttachment.sourceFileName}</Descriptions.Item>
+                </>
+              )}
+              {viewingRec.statementRemark && (
+                <Descriptions.Item label="备注" span={2}>
+                  {viewingRec.statementRemark}
+                </Descriptions.Item>
+              )}
+              {viewingSettlement.settledAt && (
+                <Descriptions.Item label="结算时间" span={2}>
+                  <Tag color="green">
+                    {dayjs(viewingSettlement.settledAt).format('YYYY-MM-DD HH:mm:ss')}
+                  </Tag>
+                </Descriptions.Item>
+              )}
+            </Descriptions>
           </div>
         )}
       </Modal>
